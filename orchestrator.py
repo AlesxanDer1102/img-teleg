@@ -4,6 +4,7 @@ This module owns the workflow and nothing else. It knows the *ports*, never
 the adapters, which is why the whole flow is testable without a network call,
 an API key, or a native RAW decoder.
 """
+import logging
 import os
 import re
 import unicodedata
@@ -18,13 +19,23 @@ from pipeline.export import export_for_platform
 from pipeline.subject_masks import apply_skin_smoothing, build_skin_mask
 from ports import FaceDetector, RawDecoder, RecipeGenerator, SceneClassifier
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_PREVIEW_PLATFORM = "instagram_square"
 
 # Telegram sends at most 10 media per album, so more variants than that could
 # be rendered but never shown together. The cap lives here rather than in the
 # bot so the limit is enforced before the expensive work happens.
 MAX_VARIANTS = 10
-DEFAULT_VARIANTS = 6
+
+# Proposals come in two groups: the looks that fit the photo best, and the same
+# number again taking a deliberately different editorial approach. Both groups
+# must be good — the second is an alternative, not a filler. That structure is
+# why the floor is 6 rather than 1: fewer than three per group leaves nothing
+# to compare within a group.
+VARIANTS_PER_GROUP = 3
+MIN_VARIANTS = VARIANTS_PER_GROUP * 2
+DEFAULT_VARIANTS = MIN_VARIANTS
 
 _SLUG_STRIP = re.compile(r"[^a-z0-9]+")
 
@@ -188,6 +199,19 @@ class EditingSession:
     def variant_names(self) -> list[str]:
         return [v["name"] for v in (self.recipe or {}).get("variants", [])]
 
+    def group_counts(self) -> dict[str, int]:
+        """How many variants landed in each proposal group.
+
+        Empty when the model answered without groups, which keeps older
+        recipes and test fixtures working rather than reporting zeros.
+        """
+        counts: dict[str, int] = {}
+        for variant in (self.recipe or {}).get("variants", []):
+            group = str(variant.get("group", "")).strip().lower()
+            if group:
+                counts[group] = counts.get(group, 0) + 1
+        return counts
+
     # -- internals ----------------------------------------------------------
 
     def _index_of(self, name: str) -> int:
@@ -218,12 +242,26 @@ def _as_uint8(img: np.ndarray) -> np.ndarray:
 
 
 def _clamp_variants(value) -> int:
-    """Keep the requested count inside what Telegram can actually display."""
+    """Keep the count between what the two groups need and what Telegram shows.
+
+    A configured value below `MIN_VARIANTS` is raised rather than honoured: the
+    proposal is two groups of looks, and there is no coherent way to serve that
+    with fewer. The bump is logged so it never surprises anyone reading the
+    config and seeing a different number in the chat.
+    """
     try:
         requested = int(value)
     except (TypeError, ValueError):
         return DEFAULT_VARIANTS
-    return max(1, min(MAX_VARIANTS, requested))
+
+    clamped = max(MIN_VARIANTS, min(MAX_VARIANTS, requested))
+    if clamped != requested:
+        logger.info(
+            "variant count %s adjusted to %s (min %s for two groups, max %s "
+            "for a Telegram album)",
+            requested, clamped, MIN_VARIANTS, MAX_VARIANTS,
+        )
+    return clamped
 
 
 def _env_flag(name: str, default: bool) -> bool:

@@ -1,5 +1,6 @@
 """Decision engine: turns image context into validated, divergent edit recipes."""
 import json
+import logging
 import os
 
 from llm_parsing import JSONExtractionError, extract_json, response_text
@@ -7,6 +8,8 @@ from llm_parsing import JSONExtractionError, extract_json, response_text
 from .diversity import drop_near_duplicates
 from .schema import RecipeValidator, default_validator
 from .style_catalog import DEFAULT_SHORTLIST, as_prompt_lines, shortlist
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "claude-sonnet-5"
 
@@ -25,10 +28,21 @@ RECIPE_PROMPT = """Eres un director de arte fotografico especializado en redes
 sociales. Dado este contexto de una imagen, genera {n_variants} variantes de
 edicion CLARAMENTE distintas entre si.
 
-{brief_block}Cada variante debe ser un look reconocible, con identidad propia.
+{brief_block}Tenes que devolver DOS GRUPOS de {per_group} variantes cada uno, en
+este orden:
+
+GRUPO 1 - "recomendada" ({per_group} variantes)
+Tu mejor lectura de esta foto. Los looks que mas la favorecen, los que
+recomendarias si tuvieras que elegir vos. Ordenalas de mejor a peor.
+
+GRUPO 2 - "alternativa" ({per_group} variantes)
+Un CAMINO EDITORIAL DISTINTO, no una version diluida del grupo 1. Si el grupo 1
+va por color calido y contraste, el 2 puede ir por monocromo, o por frio y
+matte, o por alta clave. Tienen que ser igual de buenas: es otra lectura
+valida de la misma foto, no el relleno.
 
 REGLA DE VARIEDAD, es lo mas importante: las {n_variants} tienen que diferir en
-ENFOQUE, no en numeros. Cubri rangos distintos entre ellas:
+ENFOQUE, no en numeros. En el conjunto completo:
 - que no todas tengan el mismo signo de contraste (alguna suave, alguna dura)
 - que no todas viren al mismo lado (alguna calida, alguna fria, alguna neutra)
 - que al menos una sea de saturacion muy baja o monocroma
@@ -56,6 +70,7 @@ Responde SOLO con un JSON (sin texto adicional, sin markdown):
   "variants": [
     {{
       "name": "string corto y unico, sin barras ni acentos",
+      "group": "recomendada | alternativa",
       "exposure": float,
       "contrast": float,
       "highlights": float,
@@ -120,6 +135,7 @@ class ClaudeRecipeGenerator:
         looks = shortlist(context, limit=max(DEFAULT_SHORTLIST, n_variants * 2))
         prompt = RECIPE_PROMPT.format(
             n_variants=n_variants,
+            per_group=max(1, n_variants // 2),
             brief_block=_brief_block(brief),
             catalog=as_prompt_lines(looks),
             context_json=json.dumps(context, ensure_ascii=False),
@@ -137,7 +153,11 @@ class ClaudeRecipeGenerator:
         validated = self._validator.validate_recipe(
             recipe, scene=context.get("scene", "urbano")
         )
-        validated["variants"] = drop_near_duplicates(validated["variants"])
+        kept = drop_near_duplicates(validated["variants"])
+        if len(kept) != len(validated["variants"]):
+            dropped = {v["name"] for v in validated["variants"]} - {v["name"] for v in kept}
+            logger.info("dropped look-alike variants: %s", ", ".join(sorted(dropped)))
+        validated["variants"] = kept
         return validated
 
     def adjust(self, variant: dict, instruction: str, scene: str) -> dict:

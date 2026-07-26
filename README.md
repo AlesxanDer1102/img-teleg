@@ -49,19 +49,33 @@ Telegram does not recompress them. They are paired by filename.
 ## The conversation
 
 ```
-send a JPG  ──▶  6 edits, each captioned with why it suits the photo
-                      │
-                 tap one
-                      │
-      ┌───────────────┼───────────────┐
- quick tweak     type a change     ask a format
- (buttons)       ("mas calida")           │
-      └───────────────┴──────────────▶ format ──▶ file
+send a JPG
+     │
+     ├─ with a caption ──────────────┐
+     │                               │
+     └─ without ──▶ "buscas algo?" ──┤   (type it, or tap "propone vos")
+                                     │
+                                     ▼
+                     6 edits: 3 recommended + 3 another approach,
+                     each captioned with why it suits the photo
+                                     │
+                                tap one
+                                     │
+                   ┌─────────────────┼─────────────────┐
+              quick tweak       type a change      ask a format
+              (buttons)         ("mas calida")           │
+                   └─────────────────┴──────────────▶ format ──▶ file
 ```
 
-**The caption is a brief.** Send the photo with `algo oscuro y dramatico` and
-every variant aims there, still varying among themselves so there is something
-to choose between. Send no caption and the scene decides.
+**The brief is offered, not hidden.** A photo with no caption gets asked what
+you are after, with a button to skip — the capability was previously reachable
+only through the caption, which meant most people never found it. Either way it
+stays optional.
+
+**Two groups, both good.** The prompt asks for the model's best reading of the
+photo *and* a deliberately different editorial path, stated to be an equally
+valid alternative rather than filler. Asking for two roles produces more spread
+than asking for six variants that merely differ.
 
 **A tweak never ends the flow.** Adjusting re-renders and shows a preview, then
 asks which format you want — the crop you finally need is rarely the one you

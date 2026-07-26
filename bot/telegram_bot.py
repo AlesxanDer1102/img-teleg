@@ -55,13 +55,14 @@ sessions: dict[int, EditingSession] = {}
 
 WELCOME = (
     "📷 *Editor de fotos*\n\n"
-    "Mandame una foto JPG y te devuelvo varias ediciones distintas para elegir.\n\n"
-    "*Como sacarle el jugo:*\n"
+    "Mandame una foto JPG y te devuelvo 6 ediciones para elegir: "
+    "⭐ 3 recomendadas y 🔀 3 con otro enfoque.\n\n"
+    "*Como funciona:*\n"
     "1. Envialа *como archivo* si podes — asi Telegram no la recomprime.\n"
-    "2. Escribi en el epigrafe que buscas, y apunto las ediciones a eso.\n"
-    "   Por ejemplo: _\"algo oscuro y dramatico\"_ o _\"calido tipo film\"_.\n"
-    "3. Elegi la que mas te guste, ajustala si queres, y pedime el formato.\n\n"
-    "Sin epigrafe tambien funciona: propongo yo segun la escena."
+    "2. Te pregunto si buscas algo puntual. Podes decirmelo o dejarmelo a mi.\n"
+    "3. Elegis una, la retocas con botones o escribiendome, "
+    "y me pedis el formato final.\n\n"
+    "Atajo: si ya sabes que queres, escribilo en el epigrafe de la foto."
 )
 
 RAW_NOT_SUPPORTED = (
@@ -117,7 +118,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     path = await _download(document, name)
-    await _begin(update, path, brief=update.message.caption)
+    await _begin(update, path, update.message.caption, context)
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -132,7 +133,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "ℹ️ Llego comprimida por Telegram. Para mas calidad, mandala como archivo."
     )
-    await _begin(update, path, brief=update.message.caption)
+    await _begin(update, path, update.message.caption, context)
 
 
 async def _download(media, filename: str) -> Path:
@@ -145,17 +146,60 @@ async def _download(media, filename: str) -> Path:
     return target
 
 
-async def _begin(update: Update, path: Path, brief: str | None) -> None:
-    chat_id = update.effective_chat.id
+BRIEF_PROMPT = (
+    "📷 Recibida.\n\n"
+    "*¿Buscás algo en particular?* Escribímelo y apunto todas las ediciones "
+    "a eso. Por ejemplo:\n"
+    "• _algo oscuro y dramatico_\n"
+    "• _calido, tipo film viejo_\n"
+    "• _limpio y luminoso_\n"
+    "• _blanco y negro con mucho contraste_\n"
+    "• _que resalte para vender el producto_\n\n"
+    "Es opcional: si no, propongo yo mirando la escena."
+)
+
+
+async def _begin(update: Update, path: Path, brief: str | None,
+                 context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Start now if the user already said what they want, otherwise ask.
+
+    The brief used to be reachable only through the photo caption, which meant
+    most people never discovered it. Asking makes the capability visible; the
+    skip button keeps it from becoming a toll on anyone who just wants results.
+    """
+    if brief and brief.strip():
+        await _launch(update, path, brief, context)
+        return
+
+    context.chat_data["pending_photo"] = str(path)
+    await update.message.reply_text(
+        BRIEF_PROMPT,
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("✨ Propone vos", callback_data="brief:skip")
+        ]]),
+    )
+
+
+async def _launch(update: Update, path: Path, brief: str | None,
+                  context: ContextTypes.DEFAULT_TYPE) -> None:
+    # `effective_message` rather than `message`: this is reached from a button
+    # press too, and on a callback update `message` is None.
+    message = update.effective_message
+    context.chat_data.pop("pending_photo", None)
     note = f'\n🎯 Apunto a: "{brief.strip()}"' if brief and brief.strip() else ""
-    await update.message.reply_text(f"📷 Recibida. Analizando la escena...{note}")
-    await _run_session(update, chat_id, path, path, jpeg_only=True,
-                       brief=brief)
+    await message.reply_text(f"🔎 Analizando la escena...{note}")
+    await _run_session(message, update.effective_chat.id, path, path,
+                       jpeg_only=True, brief=brief)
 
 
-async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
+async def _run_session(message, chat_id: int, raw: Path, jpeg: Path,
                        jpeg_only: bool = False, brief: str | None = None) -> None:
-    """Analysis and rendering are CPU-bound, so they run off the event loop."""
+    """Analysis and rendering are CPU-bound, so they run off the event loop.
+
+    Takes a message rather than an Update: it is reached from a text message
+    and from a button press, and only the message is common to both.
+    """
     # Swapping the decoder is the whole difference: the workflow above it does
     # not know or care whether the pixels came from a DNG or from the JPEG.
     deps = AgentDeps.default(jpeg_fallback=jpeg, force_jpeg=jpeg_only)
@@ -164,28 +208,34 @@ async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
 
     try:
         await asyncio.to_thread(session.run_analysis_and_recipe, None, brief)
-        await update.message.reply_text("🔄 Generando variantes...")
+        await message.reply_text("🔄 Generando variantes...")
         variants = await asyncio.to_thread(session.render_variants)
     except Exception as exc:
         logger.exception("session failed for chat %s", chat_id)
-        await update.message.reply_text(f"❌ No pude procesar la foto: {exc}")
+        await message.reply_text(f"❌ No pude procesar la foto: {exc}")
         return
 
     if getattr(deps.decoder, "used_fallback", False):
-        await update.message.reply_text(
+        await message.reply_text(
             "ℹ️ No pude leer el DNG (formato no soportado por el decodificador), "
             "asi que edite sobre el JPEG."
         )
 
-    await _send_album(update, variants, session)
-    await update.message.reply_text(
-        f"Ahi van {len(variants)} ediciones. Toca la que mas te guste "
-        "para seguir trabajando sobre ella:",
+    await _send_album(message, variants, session)
+
+    counts = session.group_counts()
+    summary = (
+        f"⭐ {counts.get('recomendada', 0)} recomendadas y "
+        f"🔀 {counts.get('alternativa', 0)} con otro enfoque."
+        if counts else f"Ahi van {len(variants)} ediciones."
+    )
+    await message.reply_text(
+        f"{summary}\nToca la que mas te guste para seguir trabajando sobre ella:",
         reply_markup=_keyboard("select", session.variant_names()),
     )
 
 
-async def _send_album(update: Update, variants: dict[str, Path],
+async def _send_album(message, variants: dict[str, Path],
                       session: EditingSession | None = None) -> None:
     """Send the previews, captioning each with why that look was chosen.
 
@@ -198,22 +248,28 @@ async def _send_album(update: Update, variants: dict[str, Path],
             handle = open(path, "rb")
             handles.append(handle)
             media.append(InputMediaPhoto(handle, caption=_caption(session, name)))
-        await update.message.reply_media_group(media)
+        await message.reply_media_group(media)
     finally:
         for handle in handles:
             handle.close()
+
+
+GROUP_BADGE = {"recomendada": "⭐ Recomendada", "alternativa": "🔀 Otro enfoque"}
 
 
 def _caption(session: EditingSession | None, name: str) -> str:
     if session is None:
         return name
     try:
-        rationale = str(session.variant(name).get("rationale", "")).strip()
+        variant = session.variant(name)
     except UnknownVariantError:
         return name
-    if not rationale:
-        return name
-    return f"{name}\n{rationale}"[:CAPTION_LIMIT]
+
+    badge = GROUP_BADGE.get(str(variant.get("group", "")).strip().lower())
+    rationale = str(variant.get("rationale", "")).strip()
+
+    head = f"{badge} · {name}" if badge else name
+    return (f"{head}\n{rationale}" if rationale else head)[:CAPTION_LIMIT]
 
 
 async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -221,12 +277,22 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
 
     chat_id = query.message.chat_id
+    action, value = query.data.split(":", 1)
+
+    # Handled before the session lookup: at this point there is no session yet,
+    # only a photo waiting to be told what to aim for.
+    if action == "brief":
+        pending = context.chat_data.get("pending_photo")
+        if not pending:
+            await query.message.reply_text("Mandame una foto para empezar.")
+            return
+        await _launch(update, Path(pending), None, context)
+        return
+
     session = sessions.get(chat_id)
     if session is None:
         await query.message.reply_text("Sesion expirada, enviame la foto de nuevo.")
         return
-
-    action, value = query.data.split(":", 1)
 
     if action == "ask":
         if context.chat_data.get("selected_variant") is None:
@@ -318,13 +384,21 @@ async def _ask_format(message) -> None:
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
+
+    # A photo is waiting on an answer, so this message is that answer — it has
+    # to be read as the brief before anything else looks at it.
+    pending = context.chat_data.get("pending_photo")
+    if pending:
+        await _launch(update, Path(pending), update.message.text, context)
+        return
+
     session = sessions.get(chat_id)
     variant = context.chat_data.get("selected_variant")
 
     if session is None:
         await update.message.reply_text(
-            "Mandame una foto JPG para empezar. Si queres, escribi en el "
-            "epigrafe que buscas."
+            "Mandame una foto JPG para empezar. Podes decirme en el mismo "
+            "mensaje que buscas, o te pregunto yo."
         )
         return
 
