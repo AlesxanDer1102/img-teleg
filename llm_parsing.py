@@ -14,6 +14,24 @@ class JSONExtractionError(ValueError):
     """The model answer contained no usable JSON object."""
 
 
+def response_text(response) -> str:
+    """Join every text block of a Messages API response.
+
+    `content[0]` is not reliably the answer. Extended-thinking models put a
+    `ThinkingBlock` first, which has no `.text` at all, and tool blocks can be
+    interleaved. Taking the first block raises AttributeError on exactly the
+    models this project targets.
+    """
+    blocks = getattr(response, "content", None) or []
+    parts = [
+        text
+        for block in blocks
+        if getattr(block, "type", "text") == "text"
+        and isinstance(text := getattr(block, "text", None), str)
+    ]
+    return "\n".join(parts).strip()
+
+
 def extract_json(text: str) -> dict:
     """Return the first JSON object found in `text`.
 

@@ -1,7 +1,21 @@
 """Unit tests for llm_parsing.py — the shared, defensive JSON extractor."""
 import pytest
 
-from llm_parsing import JSONExtractionError, extract_json
+from llm_parsing import JSONExtractionError, extract_json, response_text
+
+
+class _Block:
+    """Mimics an SDK content block: a thinking block exposes no `.text`."""
+
+    def __init__(self, type_, **fields):
+        self.type = type_
+        for key, value in fields.items():
+            setattr(self, key, value)
+
+
+class _Response:
+    def __init__(self, *blocks):
+        self.content = list(blocks)
 
 
 @pytest.mark.parametrize("payload", [
@@ -24,3 +38,24 @@ def test_nested_braces_are_not_truncated():
 def test_anything_that_is_not_a_json_object_is_an_explicit_error(payload):
     with pytest.raises(JSONExtractionError):
         extract_json(payload)
+
+
+def test_thinking_block_before_the_answer_is_skipped():
+    """Extended-thinking models answer in content[1], and content[0].text raises."""
+    response = _Response(
+        _Block("thinking", thinking="dejame ver la escena..."),
+        _Block("text", text='{"scene": "retrato"}'),
+    )
+    assert extract_json(response_text(response)) == {"scene": "retrato"}
+
+
+def test_several_text_blocks_are_joined():
+    response = _Response(_Block("text", text='{"a":'), _Block("text", text='1}'))
+    assert extract_json(response_text(response)) == {"a": 1}
+
+
+def test_a_response_with_no_text_block_yields_an_extraction_error():
+    response = _Response(_Block("thinking", thinking="..."))
+    assert response_text(response) == ""
+    with pytest.raises(JSONExtractionError):
+        extract_json(response_text(response))

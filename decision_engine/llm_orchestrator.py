@@ -2,7 +2,7 @@
 import json
 import os
 
-from llm_parsing import JSONExtractionError, extract_json
+from llm_parsing import JSONExtractionError, extract_json, response_text
 
 from .schema import RecipeValidator, default_validator
 
@@ -103,7 +103,7 @@ class ClaudeRecipeGenerator:
             messages=[{"role": "user", "content": prompt}],
         )
         try:
-            return extract_json(response.content[0].text)
+            return extract_json(response_text(response))
         except JSONExtractionError as exc:
             raise RecipeError(str(exc)) from exc
 

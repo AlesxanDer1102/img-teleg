@@ -46,6 +46,37 @@ python -m bot.telegram_bot
 From the phone: send the DNG and the JPEG **as documents**, not as photos, so
 Telegram does not recompress them. They are paired by filename.
 
+## Large DNGs: the 20 MB download ceiling
+
+The cloud Bot API lets a bot *receive* a 47.7 MB upload but only *download*
+19.1 MB (`FileSizeLimit.FILESIZE_DOWNLOAD`). A 12 MP Expert RAW DNG is 25–35 MB,
+so it lands in that gap: Telegram accepts it, `get_file()` refuses it, and no
+byte ever reaches the pipeline. The bot now checks `file_size` up front and says
+so instead of failing deep in the handler.
+
+Running a **local Bot API server** removes the limit — it is the supported fix,
+not a workaround. The server stores each incoming file on disk and reports a
+local path, so `download_to_drive` copies the file instead of fetching it over
+HTTP. Get an `api_id` / `api_hash` from <https://my.telegram.org>, then:
+
+```bash
+telegram-bot-api --api-id=<id> --api-hash=<hash> --local --http-port=8081 --dir=./botapi
+```
+
+Add one line to `.env` and restart the bot:
+
+```env
+TELEGRAM_API_BASE_URL=http://localhost:8081
+```
+
+The startup log states which mode is active. Two things to know: the local
+server keeps its own copy of every file under `--dir` (the bot copies rather
+than moves, so prune that directory), and the server must run on the same
+machine as the bot, since the handoff is a filesystem path.
+
+Leave the variable unset to use the cloud API — the pipeline itself is
+unchanged either way.
+
 ## Tests
 
 ```bash

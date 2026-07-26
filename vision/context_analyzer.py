@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from llm_parsing import JSONExtractionError, extract_json
+from llm_parsing import JSONExtractionError, extract_json, response_text
 
 DEFAULT_MODEL = "claude-sonnet-5"
 DEFAULT_SCENE = "urbano"
@@ -80,7 +80,7 @@ class ClaudeSceneClassifier:
         )
 
         try:
-            context = extract_json(response.content[0].text)
+            context = extract_json(response_text(response))
         except JSONExtractionError as exc:
             raise VisionError(str(exc)) from exc
 

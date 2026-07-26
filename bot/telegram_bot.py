@@ -15,6 +15,7 @@ from telegram import (
     InputMediaPhoto,
     Update,
 )
+from telegram.constants import FileSizeLimit
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -37,12 +38,29 @@ logger = logging.getLogger("foto-agente")
 
 INCOMING_DIR = Path(os.environ.get("OUTPUT_DIR", "outputs")) / "incoming"
 
+# A bot on the cloud Bot API cannot download a file larger than this, no matter
+# that Telegram accepted the upload — get_file() fails before any byte moves.
+# A 12 MP Expert RAW DNG is typically 25-35 MB, so this is the normal case, not
+# the edge case. Pointing TELEGRAM_API_BASE_URL at a local Bot API server lifts
+# the limit entirely and turns the download into a local file copy.
+CLOUD_DOWNLOAD_LIMIT = int(FileSizeLimit.FILESIZE_DOWNLOAD)
+
+API_BASE_URL = (os.environ.get("TELEGRAM_API_BASE_URL") or "").strip().rstrip("/")
+LOCAL_MODE = bool(API_BASE_URL)
+
 sessions: dict[int, EditingSession] = {}
 pairs = FilePairBuffer()
 
 WELCOME = (
     "Enviame el DNG y el JPEG de Expert RAW *como archivo* (no como foto), "
     "uno tras otro. Los emparejo por nombre y te devuelvo variantes para elegir."
+)
+
+TOO_BIG = (
+    "⚠️ {name} pesa {size:.1f} MB y la Bot API de Telegram no deja que un bot "
+    "descargue mas de {limit:.0f} MB.\n\n"
+    "Opciones: correr un servidor Bot API local (ver README), o mandarme solo "
+    "el JPEG y editar sobre el."
 )
 
 
@@ -54,9 +72,20 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     document = update.message.document
 
+    size = document.file_size or 0
+    if not LOCAL_MODE and size > CLOUD_DOWNLOAD_LIMIT:
+        await update.message.reply_text(TOO_BIG.format(
+            name=document.file_name,
+            size=size / 1_000_000,
+            limit=CLOUD_DOWNLOAD_LIMIT / 1_000_000,
+        ))
+        return
+
     INCOMING_DIR.mkdir(parents=True, exist_ok=True)
     local_path = INCOMING_DIR / document.file_name
 
+    # In local mode `file_path` is a path on this machine, so download_to_drive
+    # copies it instead of fetching it over HTTP.
     telegram_file = await document.get_file()
     await telegram_file.download_to_drive(local_path)
 
@@ -175,16 +204,42 @@ def _keyboard(action: str, values) -> InlineKeyboardMarkup:
     )
 
 
+def _build_application(token: str) -> Application:
+    """Wire the client, pointing it at a local Bot API server when configured.
+
+    `local_mode` is what removes the download ceiling: the server writes each
+    incoming file to its own disk and reports that path, so the bot copies the
+    file locally instead of pulling it through the 20 MB HTTP endpoint.
+    """
+    builder = Application.builder().token(token)
+    if LOCAL_MODE:
+        builder = (
+            builder
+            .base_url(f"{API_BASE_URL}/bot")
+            .base_file_url(f"{API_BASE_URL}/file/bot")
+            .local_mode(True)
+        )
+    return builder.build()
+
+
 def main():
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN is not set — copy .env.example to .env")
 
-    app = Application.builder().token(token).build()
+    app = _build_application(token)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
     app.add_handler(CallbackQueryHandler(handle_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+
+    if LOCAL_MODE:
+        logger.info("local Bot API server at %s — no download size limit", API_BASE_URL)
+    else:
+        logger.info(
+            "cloud Bot API — documents over %.0f MB cannot be downloaded",
+            CLOUD_DOWNLOAD_LIMIT / 1_000_000,
+        )
 
     logger.info("polling started")
     app.run_polling()
