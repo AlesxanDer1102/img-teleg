@@ -59,21 +59,37 @@ class AgentDeps:
         self.output_dir = Path(self.output_dir)
 
     @classmethod
-    def default(cls, jpeg_fallback: Path | None = None) -> "AgentDeps":
+    def default(cls, jpeg_fallback: Path | None = None,
+                force_jpeg: bool = False) -> "AgentDeps":
         """Production wiring, read from the environment at call time.
 
         Adapters are constructed here and only here; each one defers its own
         heavy import until it is actually used.
+
+        With a JPEG sibling available the RAW decoder is wrapped rather than
+        replaced: the DNG is still preferred, and the JPEG only steps in if the
+        native decoder cannot read the file.
         """
         from decision_engine.llm_orchestrator import ClaudeRecipeGenerator
-        from pipeline.raw_loader import JpegFallbackDecoder, RawpyDecoder
+        from pipeline.raw_loader import (
+            JpegFallbackDecoder,
+            RawpyDecoder,
+            RawWithJpegFallbackDecoder,
+        )
         from pipeline.subject_masks import default_face_detector
         from vision.context_analyzer import ClaudeSceneClassifier
+
+        if jpeg_fallback and force_jpeg:
+            decoder = JpegFallbackDecoder(jpeg_fallback)
+        elif jpeg_fallback:
+            decoder = RawWithJpegFallbackDecoder(jpeg_fallback)
+        else:
+            decoder = RawpyDecoder()
 
         return cls(
             classifier=ClaudeSceneClassifier(),
             generator=ClaudeRecipeGenerator(),
-            decoder=JpegFallbackDecoder(jpeg_fallback) if jpeg_fallback else RawpyDecoder(),
+            decoder=decoder,
             face_detector=default_face_detector(),
             output_dir=Path(os.environ.get("OUTPUT_DIR", "outputs")),
             quality=int(os.environ.get("DEFAULT_OUTPUT_QUALITY", 92)),

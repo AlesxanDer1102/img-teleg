@@ -158,7 +158,7 @@ async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
     """Analysis and rendering are CPU-bound, so they run off the event loop."""
     # Swapping the decoder is the whole difference: the workflow above it does
     # not know or care whether the pixels came from a DNG or from the JPEG.
-    deps = AgentDeps.default(jpeg_fallback=jpeg if jpeg_only else None)
+    deps = AgentDeps.default(jpeg_fallback=jpeg, force_jpeg=jpeg_only)
     session = EditingSession(raw, jpeg, deps=deps)
     sessions[chat_id] = session
 
@@ -170,6 +170,12 @@ async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
         logger.exception("session failed for chat %s", chat_id)
         await update.message.reply_text(f"❌ No pude procesar la foto: {exc}")
         return
+
+    if getattr(deps.decoder, "used_fallback", False):
+        await update.message.reply_text(
+            "ℹ️ No pude leer el DNG (formato no soportado por el decodificador), "
+            "asi que edite sobre el JPEG."
+        )
 
     await _send_album(update, variants)
     await update.message.reply_text(
