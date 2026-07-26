@@ -8,6 +8,13 @@ from .schema import RecipeValidator, default_validator
 
 DEFAULT_MODEL = "claude-sonnet-5"
 
+# Budgets are sized for thinking + answer, not for the JSON alone. Measured on
+# claude-sonnet-5: a clear instruction ("mas calida") lands around 155 output
+# tokens, but a vague one burns far more deliberating — 600 was enough most of
+# the time and truncated the rest, which is the worst kind of limit to pick.
+ADJUST_MAX_TOKENS = 2000
+RECIPE_MAX_TOKENS = 4000
+
 RECIPE_PROMPT = """Eres un director de arte fotografico. Dado este contexto de una
 imagen, genera {n_variants} variantes de edicion CLARAMENTE distintas en enfoque
 editorial (por ejemplo: una fiel/natural, una editorial de alto contraste, una
@@ -77,7 +84,7 @@ class ClaudeRecipeGenerator:
             n_variants=n_variants,
             context_json=json.dumps(context, ensure_ascii=False),
         )
-        recipe = self._ask(prompt, max_tokens=1500)
+        recipe = self._ask(prompt, max_tokens=RECIPE_MAX_TOKENS)
 
         variants = recipe.get("variants")
         if not isinstance(variants, list) or not variants:
@@ -91,7 +98,7 @@ class ClaudeRecipeGenerator:
             variant_json=json.dumps(variant, ensure_ascii=False),
             instruction=instruction,
         )
-        updated = self._ask(prompt, max_tokens=600)
+        updated = self._ask(prompt, max_tokens=ADJUST_MAX_TOKENS)
         # The name is our handle on the variant; never let the model rename it.
         updated["name"] = variant.get("name", updated.get("name", "variante"))
         return self._validator.validate_variant(updated, scene)
@@ -102,6 +109,17 @@ class ClaudeRecipeGenerator:
             max_tokens=max_tokens,
             messages=[{"role": "user", "content": prompt}],
         )
+
+        # `max_tokens` caps thinking *and* answer together, and this model
+        # thinks by default. A budget sized around the JSON alone leaves the
+        # answer truncated, or absent entirely when thinking consumed all of
+        # it — which surfaced downstream as a baffling "empty model answer".
+        if response.stop_reason == "max_tokens":
+            raise RecipeError(
+                f"the model ran out of budget: it spent all {max_tokens} tokens "
+                "thinking and left no complete answer"
+            )
+
         try:
             return extract_json(response_text(response))
         except JSONExtractionError as exc:

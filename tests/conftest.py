@@ -50,12 +50,21 @@ def sample_jpeg(tmp_path, gradient_rgb):
 
 class _FakeContentBlock:
     def __init__(self, text):
+        self.type = "text"
         self.text = text
 
 
 class _FakeResponse:
-    def __init__(self, text):
+    """Mirrors the fields the adapters actually read off a real response.
+
+    `stop_reason` is one of them. Leaving it off once let a truncated answer
+    reach the JSON parser and surface as "empty model answer" — a double that
+    only models the happy shape hides exactly the failures worth catching.
+    """
+
+    def __init__(self, text, stop_reason="end_turn"):
         self.content = [_FakeContentBlock(text)]
+        self.stop_reason = stop_reason
 
 
 class _FakeMessages:
@@ -65,7 +74,7 @@ class _FakeMessages:
     def create(self, **kwargs):
         self._owner.calls.append(kwargs)
         index = min(len(self._owner.calls) - 1, len(self._owner.responses) - 1)
-        return _FakeResponse(self._owner.responses[index])
+        return _FakeResponse(self._owner.responses[index], self._owner.stop_reason)
 
 
 class FakeAnthropicClient:
@@ -75,8 +84,9 @@ class FakeAnthropicClient:
     repeats, so a test only has to declare the answers it cares about.
     """
 
-    def __init__(self, responses):
+    def __init__(self, responses, stop_reason="end_turn"):
         self.responses = list(responses)
+        self.stop_reason = stop_reason
         self.calls = []
         self.messages = _FakeMessages(self)
 

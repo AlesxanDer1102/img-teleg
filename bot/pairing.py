@@ -56,6 +56,24 @@ class FilePairBuffer:
             slots.popitem(last=False)
         return None
 
+    def take_solo_jpeg(self, chat_id: int, stem: str) -> Path | None:
+        """Claim a JPEG whose DNG never arrived, removing it from the buffer.
+
+        Returns None if the slot is gone (the pair completed) or holds only a
+        DNG — a RAW on its own is not editable without its sibling, because the
+        scene analysis needs an image a vision model can actually read.
+        """
+        slots = self._pending.get(chat_id)
+        if not slots or stem not in slots:
+            return None
+
+        jpeg = slots[stem].get("jpeg")
+        if jpeg is None:
+            return None
+
+        del slots[stem]
+        return jpeg
+
     def pending_stems(self, chat_id: int) -> set[str]:
         return set(self._pending.get(chat_id, {}))
 

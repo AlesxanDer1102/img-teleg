@@ -46,6 +46,24 @@ python -m bot.telegram_bot
 From the phone: send the DNG and the JPEG **as documents**, not as photos, so
 Telegram does not recompress them. They are paired by filename.
 
+## Sending one photo (JPEG-only)
+
+The full pipeline wants both files: the JPEG is what the vision model reads —
+it cannot decode a DNG — and the DNG is what the pixel work runs on, because
+8-bit JPEG has already thrown away the highlight and shadow latitude.
+
+Sending only a JPEG still works. A lone JPEG waits `SOLO_JPEG_SECONDS` (default
+20) for its sibling; if no DNG arrives, the edit runs on the JPEG alone by
+swapping in `JpegFallbackDecoder`. Everything above the decoder is unchanged —
+same analysis, same variants, same exports — just 8-bit input.
+
+```env
+SOLO_JPEG_SECONDS=20   # 0 requires the full pair, as before
+```
+
+A lone **DNG** is never processed on its own: without a readable sibling there
+is nothing to analyse. It waits for its JPEG.
+
 ## Large DNGs: the 20 MB download ceiling
 
 The cloud Bot API lets a bot *receive* a 47.7 MB upload but only *download*

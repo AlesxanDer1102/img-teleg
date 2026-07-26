@@ -1,7 +1,9 @@
 """Unit tests for llm_parsing.py — the shared, defensive JSON extractor."""
 import pytest
 
+from decision_engine.llm_orchestrator import ClaudeRecipeGenerator, RecipeError
 from llm_parsing import JSONExtractionError, extract_json, response_text
+from tests.conftest import FakeAnthropicClient
 
 
 class _Block:
@@ -59,3 +61,16 @@ def test_a_response_with_no_text_block_yields_an_extraction_error():
     assert response_text(response) == ""
     with pytest.raises(JSONExtractionError):
         extract_json(response_text(response))
+
+
+def test_a_truncated_answer_is_reported_as_budget_exhaustion():
+    """`max_tokens` caps thinking + answer, so a tight budget yields no JSON.
+
+    Reported as such rather than as "empty model answer", which sent debugging
+    toward the parser instead of the token budget.
+    """
+    client = FakeAnthropicClient(['{"exposure": 0.1'], stop_reason="max_tokens")
+    generator = ClaudeRecipeGenerator(client=client)
+
+    with pytest.raises(RecipeError, match="ran out of budget"):
+        generator.adjust({"name": "x"}, "para instagram", "urbano")

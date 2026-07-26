@@ -25,6 +25,7 @@ from telegram.ext import (
     filters,
 )
 
+from bot.intent import detect_platform
 from bot.pairing import FilePairBuffer, UnsupportedFileError
 from orchestrator import AgentDeps, EditingSession, NotRenderedError, UnknownVariantError
 from pipeline.export import PLATFORM_PRESETS
@@ -48,8 +49,14 @@ CLOUD_DOWNLOAD_LIMIT = int(FileSizeLimit.FILESIZE_DOWNLOAD)
 API_BASE_URL = (os.environ.get("TELEGRAM_API_BASE_URL") or "").strip().rstrip("/")
 LOCAL_MODE = bool(API_BASE_URL)
 
+# How long a lone JPEG waits for its DNG before the edit runs on the JPEG alone.
+# Without this the common case — one photo, no local Bot API server — stalls
+# forever on a sibling that is never coming. Set to 0 to require the full pair.
+SOLO_JPEG_SECONDS = float(os.environ.get("SOLO_JPEG_SECONDS", 20))
+
 sessions: dict[int, EditingSession] = {}
 pairs = FilePairBuffer()
+_solo_tasks: dict[tuple[int, str], asyncio.Task] = {}
 
 WELCOME = (
     "Enviame el DNG y el JPEG de Expert RAW *como archivo* (no como foto), "
@@ -96,17 +103,63 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if pair is None:
-        await update.message.reply_text("Recibido. Esperando el archivo hermano...")
+        if local_path.suffix.lower() != ".dng" and SOLO_JPEG_SECONDS > 0:
+            await update.message.reply_text(
+                f"Recibido. Espero el DNG {SOLO_JPEG_SECONDS:.0f}s; "
+                "si no llega, edito sobre el JPEG."
+            )
+            _schedule_solo(update, chat_id, local_path.stem)
+        else:
+            await update.message.reply_text("Recibido. Esperando el archivo hermano...")
         return
 
+    pending = _solo_tasks.pop((chat_id, pair.stem), None)
+    if pending:
+        pending.cancel()  # the DNG beat the timer
+
     await update.message.reply_text("📷 Par completo. Analizando...")
-    await _run_session(update, chat_id, pair)
+    await _run_session(update, chat_id, pair.dng, pair.jpeg)
 
 
-async def _run_session(update: Update, chat_id: int, pair) -> None:
+def _schedule_solo(update: Update, chat_id: int, stem: str) -> None:
+    """Start the JPEG-only fallback unless the DNG shows up first.
+
+    The task is fire-and-forget but held in `_solo_tasks` so a completed pair
+    can cancel it, and so the loop keeps a strong reference (a bare
+    create_task() can be garbage-collected mid-flight).
+    """
+    key = (chat_id, stem)
+    existing = _solo_tasks.get(key)
+    if existing and not existing.done():
+        return
+
+    async def wait_then_run() -> None:
+        try:
+            await asyncio.sleep(SOLO_JPEG_SECONDS)
+            jpeg = pairs.take_solo_jpeg(chat_id, stem)
+            if jpeg is None:
+                return  # the DNG arrived and the pair already ran
+            await update.message.reply_text(
+                "⏱️ Sin DNG. Edito sobre el JPEG (8 bits, menos margen)."
+            )
+            await _run_session(update, chat_id, jpeg, jpeg, jpeg_only=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("solo-JPEG fallback failed for chat %s", chat_id)
+        finally:
+            _solo_tasks.pop(key, None)
+
+    _solo_tasks[key] = asyncio.create_task(wait_then_run())
+
+
+async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
+                       jpeg_only: bool = False) -> None:
     """Analysis and rendering are CPU-bound, so they run off the event loop."""
-    deps = AgentDeps.default()
-    session = EditingSession(pair.dng, pair.jpeg, deps=deps)
+    # Swapping the decoder is the whole difference: the workflow above it does
+    # not know or care whether the pixels came from a DNG or from the JPEG.
+    deps = AgentDeps.default(jpeg_fallback=jpeg if jpeg_only else None)
+    session = EditingSession(raw, jpeg, deps=deps)
     sessions[chat_id] = session
 
     try:
@@ -176,9 +229,25 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Primero enviame una foto y elegi una variante.")
         return
 
+    text = update.message.text
+
+    # "para instagram story" is a crop, not a colour change — routing it to the
+    # recipe model asks the wrong question and costs a full render.
+    request = detect_platform(text)
+    if request is not None:
+        if request.platform is None:
+            await update.message.reply_text(
+                f"¿Que formato de {request.family}?",
+                reply_markup=_keyboard("export", request.options),
+            )
+            return
+        await update.message.reply_text(f"📐 Exportando para {request.platform}...")
+        await _deliver(update.message, session.finalize_for_platform,
+                       variant, request.platform)
+        return
+
     await update.message.reply_text("🔄 Reajustando...")
-    await _deliver(update.message, session.adjust_and_rerender, variant,
-                   update.message.text)
+    await _deliver(update.message, session.adjust_and_rerender, variant, text)
 
 
 async def _deliver(message, action, *args) -> None:
