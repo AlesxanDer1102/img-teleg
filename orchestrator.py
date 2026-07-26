@@ -18,6 +18,7 @@ from pipeline.adjustments import apply_recipe
 from pipeline.export import export_for_platform
 from pipeline.subject_masks import apply_skin_smoothing, build_skin_mask
 from ports import FaceDetector, RawDecoder, RecipeGenerator, SceneClassifier
+from usage import UsageLog
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,9 @@ class AgentDeps:
     generator: RecipeGenerator
     decoder: RawDecoder
     face_detector: FaceDetector
+    # One log per photo, shared by both Claude adapters so vision and recipe
+    # calls land in the same total.
+    usage: UsageLog = field(default_factory=UsageLog)
     output_dir: Path = field(default_factory=lambda: Path("outputs"))
     quality: int = 92
     n_variants: int = 3
@@ -104,10 +108,12 @@ class AgentDeps:
         else:
             decoder = RawpyDecoder()
 
+        usage = UsageLog()
         return cls(
-            classifier=ClaudeSceneClassifier(),
-            generator=ClaudeRecipeGenerator(),
+            classifier=ClaudeSceneClassifier(usage=usage),
+            generator=ClaudeRecipeGenerator(usage=usage),
             decoder=decoder,
+            usage=usage,
             face_detector=default_face_detector(),
             output_dir=Path(os.environ.get("OUTPUT_DIR", "outputs")),
             quality=int(os.environ.get("DEFAULT_OUTPUT_QUALITY", 92)),
@@ -198,6 +204,24 @@ class EditingSession:
 
     def variant_names(self) -> list[str]:
         return [v["name"] for v in (self.recipe or {}).get("variants", [])]
+
+    def usage_summary(self) -> str:
+        return self.deps.usage.summary()
+
+    def record_usage(self) -> None:
+        """Append this photo's accounting to the usage log.
+
+        Called once the variants exist, so the line carries what the tokens
+        actually bought — the count alone does not say whether it was a photo
+        with a brief, or how many variants came back.
+        """
+        self.deps.usage.persist(
+            session_id=self.session_id,
+            photo=self.jpeg_path.name,
+            scene=(self.context or {}).get("scene"),
+            brief=self.brief,
+            variants=len(self.variant_names()),
+        )
 
     def group_counts(self) -> dict[str, int]:
         """How many variants landed in each proposal group.

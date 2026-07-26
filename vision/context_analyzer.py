@@ -49,9 +49,10 @@ class VisionError(RuntimeError):
 class ClaudeSceneClassifier:
     """SceneClassifier adapter backed by Claude vision."""
 
-    def __init__(self, client=None, model: str = DEFAULT_MODEL):
+    def __init__(self, client=None, model: str = DEFAULT_MODEL, usage=None):
         self._client = client
         self._model = model
+        self._usage = usage
 
     @property
     def client(self):
@@ -78,6 +79,11 @@ class ClaudeSceneClassifier:
                 ],
             }],
         )
+
+        # Recorded before parsing: a malformed answer still cost tokens, and
+        # leaving it out of the total is how a bill goes unexplained.
+        if self._usage is not None:
+            self._usage.record("vision", self._model, getattr(response, "usage", None))
 
         try:
             context = extract_json(response_text(response))

@@ -229,6 +229,9 @@ async def _run_session(message, chat_id: int, raw: Path, jpeg: Path,
         f"🔀 {counts.get('alternativa', 0)} con otro enfoque."
         if counts else f"Ahi van {len(variants)} ediciones."
     )
+    session.record_usage()
+    logger.info("chat %s | %s", chat_id, session.usage_summary().replace("\n", " | "))
+
     await message.reply_text(
         f"{summary}\nToca la que mas te guste para seguir trabajando sobre ella:",
         reply_markup=_keyboard("select", session.variant_names()),
@@ -382,6 +385,15 @@ async def _ask_format(message) -> None:
     )
 
 
+async def gasto(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/gasto — what this photo has consumed so far."""
+    session = sessions.get(update.effective_chat.id)
+    if session is None:
+        await update.message.reply_text("No hay ninguna foto en curso.")
+        return
+    await update.message.reply_text(f"📊 {session.usage_summary()}")
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
 
@@ -482,6 +494,7 @@ def main():
 
     app = _build_application(token)
     app.add_handler(CommandHandler(["start", "ayuda", "help"], start))
+    app.add_handler(CommandHandler(["gasto", "usage"], gasto))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.add_handler(CallbackQueryHandler(handle_button))

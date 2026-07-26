@@ -116,10 +116,11 @@ class ClaudeRecipeGenerator:
     """
 
     def __init__(self, client=None, model: str = DEFAULT_MODEL,
-                 validator: RecipeValidator | None = None):
+                 validator: RecipeValidator | None = None, usage=None):
         self._client = client
         self._model = model
         self._validator = validator or default_validator()
+        self._usage = usage
 
     @property
     def client(self):
@@ -165,17 +166,21 @@ class ClaudeRecipeGenerator:
             variant_json=json.dumps(variant, ensure_ascii=False),
             instruction=instruction,
         )
-        updated = self._ask(prompt, max_tokens=ADJUST_MAX_TOKENS)
+        updated = self._ask(prompt, max_tokens=ADJUST_MAX_TOKENS, label="adjust")
         # The name is our handle on the variant; never let the model rename it.
         updated["name"] = variant.get("name", updated.get("name", "variante"))
         return self._validator.validate_variant(updated, scene)
 
-    def _ask(self, prompt: str, max_tokens: int) -> dict:
+    def _ask(self, prompt: str, max_tokens: int, label: str = "recipe") -> dict:
         response = self.client.messages.create(
             model=self._model,
             max_tokens=max_tokens,
             messages=[{"role": "user", "content": prompt}],
         )
+
+        # Recorded before any error check: a truncated answer still cost tokens.
+        if self._usage is not None:
+            self._usage.record(label, self._model, getattr(response, "usage", None))
 
         # `max_tokens` caps thinking *and* answer together, and this model
         # thinks by default. A budget sized around the JSON alone leaves the
