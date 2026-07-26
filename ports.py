@@ -26,8 +26,13 @@ class SceneClassifier(Protocol):
 
 
 class RecipeGenerator(Protocol):
-    def generate(self, context: dict, n_variants: int) -> dict:
-        """Propose N validated, editorially distinct variants for a context."""
+    def generate(self, context: dict, n_variants: int,
+                 brief: str | None = None) -> dict:
+        """Propose N validated, editorially distinct variants for a context.
+
+        `brief` is the user's own words about what they want, when they gave
+        any; the proposals should aim at it rather than ignore it.
+        """
 
     def adjust(self, variant: dict, instruction: str, scene: str) -> dict:
         """Refine one validated variant from a plain-language instruction."""

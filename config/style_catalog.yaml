@@ -1,0 +1,134 @@
+# Look catalog offered to the recipe model.
+#
+# This is data, not prompt text, so the list can grow without touching code and
+# can be filtered before the call: sending 24 looks costs tokens and dilutes the
+# choice, while sending the ones that actually suit the scene sharpens it.
+#
+# `suits` is an affinity hint, not a gate. A look with no `suits` is universal
+# and always eligible. Scene names must match `by_scene` in recipe_ranges.yaml
+# and the labels in vision/context_analyzer.py:KNOWN_SCENES.
+
+looks:
+  - name: fiel
+    description: fiel a la escena, correccion limpia, sin estilo marcado
+
+  - name: editorial_punch
+    description: contraste y claridad altos, color limpio y saturado, negros firmes
+
+  - name: luz_suave
+    description: aireado y luminoso, sombras levantadas, contraste bajo, piel suave
+    suits:
+      scene: [retrato, producto, comida]
+      lighting: [interior, contraluz]
+
+  - name: film_kodak
+    description: calido, grano visible, negros lavados, verdes tirando a dorado
+    suits:
+      scene: [retrato, paisaje, evento]
+      lighting: [golden_hour, luz_dura]
+
+  - name: film_fuji
+    description: verdes y cyans frescos, piel suave, contraste medio, grano fino
+    suits:
+      scene: [retrato, paisaje, urbano]
+
+  - name: film_portra
+    description: piel calida y cremosa, saturacion contenida, altas luces suaves
+    suits:
+      scene: [retrato, evento]
+
+  - name: cine_teal_orange
+    description: sombras frias y altas luces calidas, contraste alto, look de cine
+    suits:
+      scene: [urbano, retrato, nocturna]
+      lighting: [luz_dura, nocturna, contraluz]
+
+  - name: vintage_fade
+    description: negros muy lavados, saturacion baja, virado calido, aire de archivo
+    suits:
+      scene: [retrato, urbano, evento]
+
+  - name: calido_dorado
+    description: golden hour empujado, ambar en altas luces, sombras tibias
+    suits:
+      scene: [paisaje, retrato, evento]
+      lighting: [golden_hour, contraluz]
+
+  - name: nocturno_neon
+    description: sombras profundas y frias, altas luces saturadas, contraste alto
+    suits:
+      scene: [nocturna, urbano]
+      lighting: [nocturna]
+
+  - name: monocromo_contraste
+    description: sin color, contraste y grano altos, blancos brillantes
+    suits:
+      scene: [retrato, urbano, evento]
+
+  - name: monocromo_suave
+    description: sin color, contraste bajo, grises medios amplios, grano fino
+    suits:
+      scene: [retrato, paisaje]
+
+  - name: alta_clave
+    description: muy luminoso, sombras casi ausentes, limpio y minimalista
+    suits:
+      scene: [producto, retrato, comida]
+      lighting: [interior]
+
+  - name: baja_clave
+    description: oscuro y dramatico, luz concentrada, negros profundos
+    suits:
+      scene: [retrato, producto, nocturna]
+      lighting: [luz_dura, interior]
+
+  - name: paisaje_nitido
+    description: claridad y vibrancia altas, cielos con cuerpo, verdes definidos
+    suits:
+      scene: [paisaje, macro]
+
+  - name: bruma_suave
+    description: contraste bajo, negros lavados, atmosfera neblinosa y fria
+    suits:
+      scene: [paisaje, urbano]
+      lighting: [contraluz, interior]
+
+  - name: producto_limpio
+    description: neutro y parejo, blancos exactos, sin virados ni vineta
+    suits:
+      scene: [producto, macro]
+
+  - name: comida_apetitosa
+    description: calido, saturacion selectiva, claridad media, sin virado en sombras
+    suits:
+      scene: [comida, producto]
+
+  - name: urbano_crudo
+    description: contraste duro, saturacion baja, grano marcado, aire documental
+    suits:
+      scene: [urbano, evento, nocturna]
+
+  - name: pastel_suave
+    description: saturacion baja, negros levantados, virado rosado en altas luces
+    suits:
+      scene: [retrato, comida, producto]
+
+  - name: verano_saturado
+    description: color intenso, cielos y azules empujados, contraste medio-alto
+    suits:
+      scene: [paisaje, urbano, evento]
+      lighting: [luz_dura, golden_hour]
+
+  - name: frio_editorial
+    description: virado cyan general, saturacion contenida, contraste alto y limpio
+    suits:
+      scene: [urbano, producto, retrato]
+
+  - name: sepia_moderno
+    description: casi monocromo con virado ambar, grano medio, negros lavados
+
+  - name: contraluz_dorado
+    description: altas luces calidas y sopladas, sombras abiertas, halo suave
+    suits:
+      scene: [retrato, paisaje]
+      lighting: [contraluz, golden_hour]

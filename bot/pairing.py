@@ -1,5 +1,10 @@
 """Matching the DNG and JPEG that Expert RAW sends as two separate documents.
 
+DORMANT. The bot is JPEG-only for now — this phone writes JPEG XL compressed
+DNGs that the bundled LibRaw cannot decode, so `telegram_bot.py` no longer
+imports this module. It is kept, with its tests, because the RAW path is
+expected back once that decoder question is settled; delete it if it isn't.
+
 Pure logic, no Telegram types. Pairing by basename rather than by arrival
 order means two photos sent back to back cannot be crossed.
 """

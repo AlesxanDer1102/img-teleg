@@ -15,7 +15,7 @@ from telegram import (
     InputMediaPhoto,
     Update,
 )
-from telegram.constants import FileSizeLimit
+from telegram.constants import FileSizeLimit, MessageLimit
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -26,7 +26,6 @@ from telegram.ext import (
 )
 
 from bot.intent import detect_platform
-from bot.pairing import FilePairBuffer, UnsupportedFileError
 from orchestrator import AgentDeps, EditingSession, NotRenderedError, UnknownVariantError
 from pipeline.export import PLATFORM_PRESETS
 
@@ -45,125 +44,117 @@ INCOMING_DIR = Path(os.environ.get("OUTPUT_DIR", "outputs")) / "incoming"
 # the edge case. Pointing TELEGRAM_API_BASE_URL at a local Bot API server lifts
 # the limit entirely and turns the download into a local file copy.
 CLOUD_DOWNLOAD_LIMIT = int(FileSizeLimit.FILESIZE_DOWNLOAD)
+CAPTION_LIMIT = int(MessageLimit.CAPTION_LENGTH)
 
 API_BASE_URL = (os.environ.get("TELEGRAM_API_BASE_URL") or "").strip().rstrip("/")
 LOCAL_MODE = bool(API_BASE_URL)
 
-# How long a lone JPEG waits for its DNG before the edit runs on the JPEG alone.
-# 0 starts immediately — the right setting when you only ever send JPEGs, since
-# otherwise every photo pays the wait for a sibling that is never coming.
-# A negative value restores the original behaviour: wait indefinitely.
-SOLO_JPEG_SECONDS = float(os.environ.get("SOLO_JPEG_SECONDS", 20))
+JPEG_SUFFIXES = frozenset({".jpg", ".jpeg"})
 
 sessions: dict[int, EditingSession] = {}
-pairs = FilePairBuffer()
-_solo_tasks: dict[tuple[int, str], asyncio.Task] = {}
 
 WELCOME = (
-    "Enviame el DNG y el JPEG de Expert RAW *como archivo* (no como foto), "
-    "uno tras otro. Los emparejo por nombre y te devuelvo variantes para elegir."
+    "📷 *Editor de fotos*\n\n"
+    "Mandame una foto JPG y te devuelvo varias ediciones distintas para elegir.\n\n"
+    "*Como sacarle el jugo:*\n"
+    "1. Envialа *como archivo* si podes — asi Telegram no la recomprime.\n"
+    "2. Escribi en el epigrafe que buscas, y apunto las ediciones a eso.\n"
+    "   Por ejemplo: _\"algo oscuro y dramatico\"_ o _\"calido tipo film\"_.\n"
+    "3. Elegi la que mas te guste, ajustala si queres, y pedime el formato.\n\n"
+    "Sin epigrafe tambien funciona: propongo yo segun la escena."
 )
+
+RAW_NOT_SUPPORTED = (
+    "⚠️ Por ahora trabajo solo con JPG.\n\n"
+    "El DNG de Expert RAW usa compresion JPEG XL, que el decodificador de este "
+    "equipo no puede leer. Mandame el JPG que la camara guarda junto al RAW."
+)
+
+UNSUPPORTED = "⚠️ No puedo con {name}. Mandame una foto JPG."
 
 TOO_BIG = (
     "⚠️ {name} pesa {size:.1f} MB y la Bot API de Telegram no deja que un bot "
-    "descargue mas de {limit:.0f} MB.\n\n"
-    "Opciones: correr un servidor Bot API local (ver README), o mandarme solo "
-    "el JPEG y editar sobre el."
+    "descargue mas de {limit:.0f} MB."
 )
+
+# Button label -> the instruction sent to the recipe model. Phrased the way a
+# person would say it, because that is what the model reads best.
+QUICK_TWEAKS = {
+    "🔥 Mas calida": "hacela mas calida",
+    "❄️ Mas fria": "hacela mas fria",
+    "◐ Mas contraste": "subile el contraste",
+    "○ Mas suave": "bajale el contraste y suavizala",
+    "🎞️ Mas film": "mas look de pelicula, negros lavados y grano",
+    "✨ Mas limpia": "sacale el grano y el virado, dejala limpia",
+    "🌑 Mas oscura": "hacela mas oscura y dramatica",
+    "☀️ Mas luminosa": "hacela mas luminosa y aireada",
+}
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(WELCOME)
+    await update.message.reply_text(WELCOME, parse_mode="Markdown")
 
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = update.effective_chat.id
+    """A JPG sent as a file: full quality, no Telegram recompression."""
     document = update.message.document
+    name = document.file_name or "archivo"
+    suffix = Path(name).suffix.lower()
+
+    if suffix == ".dng":
+        await update.message.reply_text(RAW_NOT_SUPPORTED)
+        return
+    if suffix not in JPEG_SUFFIXES:
+        await update.message.reply_text(UNSUPPORTED.format(name=name))
+        return
 
     size = document.file_size or 0
     if not LOCAL_MODE and size > CLOUD_DOWNLOAD_LIMIT:
         await update.message.reply_text(TOO_BIG.format(
-            name=document.file_name,
-            size=size / 1_000_000,
+            name=name, size=size / 1_000_000,
             limit=CLOUD_DOWNLOAD_LIMIT / 1_000_000,
         ))
         return
 
-    INCOMING_DIR.mkdir(parents=True, exist_ok=True)
-    local_path = INCOMING_DIR / document.file_name
-
-    # In local mode `file_path` is a path on this machine, so download_to_drive
-    # copies it instead of fetching it over HTTP.
-    telegram_file = await document.get_file()
-    await telegram_file.download_to_drive(local_path)
-
-    try:
-        pair = pairs.offer(chat_id, local_path)
-    except UnsupportedFileError as exc:
-        await update.message.reply_text(f"⚠️ {exc}")
-        return
-
-    if pair is None:
-        is_jpeg = local_path.suffix.lower() != ".dng"
-        if not is_jpeg or SOLO_JPEG_SECONDS < 0:
-            await update.message.reply_text("Recibido. Esperando el archivo hermano...")
-            return
-
-        if SOLO_JPEG_SECONDS == 0:
-            jpeg = pairs.take_solo_jpeg(chat_id, local_path.stem)
-            await update.message.reply_text("📷 Recibido. Analizando...")
-            await _run_session(update, chat_id, jpeg, jpeg, jpeg_only=True)
-            return
-
-        await update.message.reply_text(
-            f"Recibido. Espero el DNG {SOLO_JPEG_SECONDS:.0f}s; "
-            "si no llega, edito sobre el JPEG."
-        )
-        _schedule_solo(update, chat_id, local_path.stem)
-        return
-
-    pending = _solo_tasks.pop((chat_id, pair.stem), None)
-    if pending:
-        pending.cancel()  # the DNG beat the timer
-
-    await update.message.reply_text("📷 Par completo. Analizando...")
-    await _run_session(update, chat_id, pair.dng, pair.jpeg)
+    path = await _download(document, name)
+    await _begin(update, path, brief=update.message.caption)
 
 
-def _schedule_solo(update: Update, chat_id: int, stem: str) -> None:
-    """Start the JPEG-only fallback unless the DNG shows up first.
+async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """A compressed photo. Accepted, because refusing it is worse UX.
 
-    The task is fire-and-forget but held in `_solo_tasks` so a completed pair
-    can cancel it, and so the loop keeps a strong reference (a bare
-    create_task() can be garbage-collected mid-flight).
+    Telegram has already recompressed it by the time it reaches us, so the
+    editing headroom is lower — worth saying once, not worth blocking on.
     """
-    key = (chat_id, stem)
-    existing = _solo_tasks.get(key)
-    if existing and not existing.done():
-        return
+    photo = update.message.photo[-1]  # the largest size Telegram kept
+    path = await _download(photo, f"{photo.file_unique_id}.jpg")
 
-    async def wait_then_run() -> None:
-        try:
-            await asyncio.sleep(SOLO_JPEG_SECONDS)
-            jpeg = pairs.take_solo_jpeg(chat_id, stem)
-            if jpeg is None:
-                return  # the DNG arrived and the pair already ran
-            await update.message.reply_text(
-                "⏱️ Sin DNG. Edito sobre el JPEG (8 bits, menos margen)."
-            )
-            await _run_session(update, chat_id, jpeg, jpeg, jpeg_only=True)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("solo-JPEG fallback failed for chat %s", chat_id)
-        finally:
-            _solo_tasks.pop(key, None)
+    await update.message.reply_text(
+        "ℹ️ Llego comprimida por Telegram. Para mas calidad, mandala como archivo."
+    )
+    await _begin(update, path, brief=update.message.caption)
 
-    _solo_tasks[key] = asyncio.create_task(wait_then_run())
+
+async def _download(media, filename: str) -> Path:
+    INCOMING_DIR.mkdir(parents=True, exist_ok=True)
+    target = INCOMING_DIR / filename
+    telegram_file = await media.get_file()
+    # In local mode `file_path` is a path on this machine, so this copies it
+    # instead of fetching it over HTTP.
+    await telegram_file.download_to_drive(target)
+    return target
+
+
+async def _begin(update: Update, path: Path, brief: str | None) -> None:
+    chat_id = update.effective_chat.id
+    note = f'\n🎯 Apunto a: "{brief.strip()}"' if brief and brief.strip() else ""
+    await update.message.reply_text(f"📷 Recibida. Analizando la escena...{note}")
+    await _run_session(update, chat_id, path, path, jpeg_only=True,
+                       brief=brief)
 
 
 async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
-                       jpeg_only: bool = False) -> None:
+                       jpeg_only: bool = False, brief: str | None = None) -> None:
     """Analysis and rendering are CPU-bound, so they run off the event loop."""
     # Swapping the decoder is the whole difference: the workflow above it does
     # not know or care whether the pixels came from a DNG or from the JPEG.
@@ -172,7 +163,7 @@ async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
     sessions[chat_id] = session
 
     try:
-        await asyncio.to_thread(session.run_analysis_and_recipe)
+        await asyncio.to_thread(session.run_analysis_and_recipe, None, brief)
         await update.message.reply_text("🔄 Generando variantes...")
         variants = await asyncio.to_thread(session.render_variants)
     except Exception as exc:
@@ -186,24 +177,43 @@ async def _run_session(update: Update, chat_id: int, raw: Path, jpeg: Path,
             "asi que edite sobre el JPEG."
         )
 
-    await _send_album(update, variants)
+    await _send_album(update, variants, session)
     await update.message.reply_text(
-        "Elegi una variante:",
+        f"Ahi van {len(variants)} ediciones. Toca la que mas te guste "
+        "para seguir trabajando sobre ella:",
         reply_markup=_keyboard("select", session.variant_names()),
     )
 
 
-async def _send_album(update: Update, variants: dict[str, Path]) -> None:
+async def _send_album(update: Update, variants: dict[str, Path],
+                      session: EditingSession | None = None) -> None:
+    """Send the previews, captioning each with why that look was chosen.
+
+    The model already writes a `rationale` per variant and it used to be
+    discarded — which left the user picking between names alone.
+    """
     media, handles = [], []
     try:
         for name, path in variants.items():
             handle = open(path, "rb")
             handles.append(handle)
-            media.append(InputMediaPhoto(handle, caption=name))
+            media.append(InputMediaPhoto(handle, caption=_caption(session, name)))
         await update.message.reply_media_group(media)
     finally:
         for handle in handles:
             handle.close()
+
+
+def _caption(session: EditingSession | None, name: str) -> str:
+    if session is None:
+        return name
+    try:
+        rationale = str(session.variant(name).get("rationale", "")).strip()
+    except UnknownVariantError:
+        return name
+    if not rationale:
+        return name
+    return f"{name}\n{rationale}"[:CAPTION_LIMIT]
 
 
 async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -218,13 +228,24 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     action, value = query.data.split(":", 1)
 
+    if action == "ask":
+        if context.chat_data.get("selected_variant") is None:
+            await query.message.reply_text("Elegi primero una variante.")
+            return
+        await _ask_format(query.message)
+        return
+
     if action == "select":
         context.chat_data["selected_variant"] = value
-        await query.message.reply_text(
-            f"Variante '{value}' seleccionada. Escribi un ajuste (ej: 'mas calida') "
-            "o elegi plataforma:",
-            reply_markup=_keyboard("export", sorted(PLATFORM_PRESETS)),
-        )
+        await _offer_next_step(query.message, value)
+        return
+
+    if action == "tweak":
+        variant = context.chat_data.get("selected_variant")
+        if variant is None:
+            await query.message.reply_text("Elegi primero una variante.")
+            return
+        await _apply_adjustment(query.message, session, context, variant, value)
         return
 
     if action == "export":
@@ -232,7 +253,67 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if variant is None:
             await query.message.reply_text("Elegi primero una variante.")
             return
+        await query.message.reply_text(f"📐 Exportando en {value}...")
         await _deliver(query.message, session.finalize_for_platform, variant, value)
+
+
+async def _offer_next_step(message, variant: str) -> None:
+    """One message that says what can be done now, with the shortcuts to do it."""
+    await message.reply_text(
+        f"✅ Elegiste *{variant}*.\n\n"
+        "Podes retocarla con un toque rapido, escribirme el cambio en tus "
+        "palabras (_\"mas calida\"_, _\"bajale el grano\"_, _\"mas dramatica\"_), "
+        "o pedirme ya el formato final.",
+        parse_mode="Markdown",
+        reply_markup=_tweak_keyboard(),
+    )
+
+
+def _tweak_keyboard() -> InlineKeyboardMarkup:
+    """The adjustments people ask for most, two per row to stay readable."""
+    rows, row = [], []
+    for label, instruction in QUICK_TWEAKS.items():
+        row.append(InlineKeyboardButton(label, callback_data=f"tweak:{instruction}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("📐 Elegir formato", callback_data="ask:format")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _apply_adjustment(message, session: EditingSession, context,
+                            variant: str, instruction: str) -> None:
+    """Re-render one variant, then ask for the format instead of delivering.
+
+    The adjusted frame is a preview, not the deliverable: showing it and then
+    asking keeps the user in control of the crop, which they may well want
+    different from the one they were looking at.
+    """
+    await message.reply_text(f"🔄 Aplicando: {instruction}")
+    try:
+        path = await asyncio.to_thread(session.adjust_and_rerender, variant, instruction)
+    except (NotRenderedError, UnknownVariantError) as exc:
+        await message.reply_text(f"⚠️ {exc}")
+        return
+    except Exception as exc:
+        logger.exception("adjustment failed")
+        await message.reply_text(f"❌ Fallo el ajuste: {exc}")
+        return
+
+    with open(path, "rb") as handle:
+        await message.reply_photo(handle, caption=f"{variant} · {instruction}")
+
+    context.chat_data["last_instruction"] = instruction
+    await _ask_format(message)
+
+
+async def _ask_format(message) -> None:
+    await message.reply_text(
+        "¿En que formato lo querés? Tambien podes seguir ajustando.",
+        reply_markup=_keyboard("export", sorted(PLATFORM_PRESETS)),
+    )
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -240,8 +321,18 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     session = sessions.get(chat_id)
     variant = context.chat_data.get("selected_variant")
 
-    if session is None or variant is None:
-        await update.message.reply_text("Primero enviame una foto y elegi una variante.")
+    if session is None:
+        await update.message.reply_text(
+            "Mandame una foto JPG para empezar. Si queres, escribi en el "
+            "epigrafe que buscas."
+        )
+        return
+
+    if variant is None:
+        await update.message.reply_text(
+            "Elegi primero una de las variantes de arriba.",
+            reply_markup=_keyboard("select", session.variant_names()),
+        )
         return
 
     text = update.message.text
@@ -256,13 +347,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=_keyboard("export", request.options),
             )
             return
-        await update.message.reply_text(f"📐 Exportando para {request.platform}...")
+        await update.message.reply_text(f"📐 Exportando en {request.platform}...")
         await _deliver(update.message, session.finalize_for_platform,
                        variant, request.platform)
         return
 
-    await update.message.reply_text("🔄 Reajustando...")
-    await _deliver(update.message, session.adjust_and_rerender, variant, text)
+    await _apply_adjustment(update.message, session, context, variant, text)
 
 
 async def _deliver(message, action, *args) -> None:
@@ -277,8 +367,13 @@ async def _deliver(message, action, *args) -> None:
         await message.reply_text(f"❌ Fallo el render: {exc}")
         return
 
+    # Sent as a document: a photo would be recompressed by Telegram, which is
+    # exactly the quality the export just worked to preserve.
     with open(path, "rb") as handle:
-        await message.reply_document(handle, filename=path.name)
+        await message.reply_document(
+            handle, filename=path.name,
+            caption="Listo. Podes seguir ajustando o pedir otro formato.",
+        )
 
 
 def _keyboard(action: str, values) -> InlineKeyboardMarkup:
@@ -312,8 +407,9 @@ def main():
         raise SystemExit("TELEGRAM_BOT_TOKEN is not set — copy .env.example to .env")
 
     app = _build_application(token)
-    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler(["start", "ayuda", "help"], start))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+    app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.add_handler(CallbackQueryHandler(handle_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 

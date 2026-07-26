@@ -19,6 +19,13 @@ from pipeline.subject_masks import apply_skin_smoothing, build_skin_mask
 from ports import FaceDetector, RawDecoder, RecipeGenerator, SceneClassifier
 
 DEFAULT_PREVIEW_PLATFORM = "instagram_square"
+
+# Telegram sends at most 10 media per album, so more variants than that could
+# be rendered but never shown together. The cap lives here rather than in the
+# bot so the limit is enforced before the expensive work happens.
+MAX_VARIANTS = 10
+DEFAULT_VARIANTS = 6
+
 _SLUG_STRIP = re.compile(r"[^a-z0-9]+")
 
 
@@ -93,7 +100,9 @@ class AgentDeps:
             face_detector=default_face_detector(),
             output_dir=Path(os.environ.get("OUTPUT_DIR", "outputs")),
             quality=int(os.environ.get("DEFAULT_OUTPUT_QUALITY", 92)),
-            n_variants=int(os.environ.get("MAX_VARIANTS_PER_IMAGE", 3)),
+            n_variants=_clamp_variants(
+                os.environ.get("MAX_VARIANTS_PER_IMAGE", DEFAULT_VARIANTS)
+            ),
             face_smoothing_enabled=_env_flag("ENABLE_FACE_SMOOTHING", True),
         )
 
@@ -115,16 +124,25 @@ class EditingSession:
 
         self.context: dict | None = None
         self.recipe: dict | None = None
+        self.brief: str | None = None
         self._raw: np.ndarray | None = None
         self._faces: list[dict] = []
         self._skin_mask: np.ndarray | None = None
 
     # -- analysis -----------------------------------------------------------
 
-    def run_analysis_and_recipe(self, n_variants: int | None = None) -> dict:
+    def run_analysis_and_recipe(self, n_variants: int | None = None,
+                                brief: str | None = None) -> dict:
+        """Analyse the photo and propose variants.
+
+        `brief` is what the user said they were after. It steers the proposals
+        without replacing the analysis: the scene still decides which looks are
+        plausible, the brief decides which of those to aim for.
+        """
+        self.brief = (brief or "").strip() or None
         self.context = self.deps.classifier.classify(self.jpeg_path)
         self.recipe = self.deps.generator.generate(
-            self.context, n_variants or self.deps.n_variants
+            self.context, n_variants or self.deps.n_variants, brief=self.brief
         )
         return self.recipe
 
@@ -197,6 +215,15 @@ class EditingSession:
 
 def _as_uint8(img: np.ndarray) -> np.ndarray:
     return (np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
+
+
+def _clamp_variants(value) -> int:
+    """Keep the requested count inside what Telegram can actually display."""
+    try:
+        requested = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_VARIANTS
+    return max(1, min(MAX_VARIANTS, requested))
 
 
 def _env_flag(name: str, default: bool) -> bool:

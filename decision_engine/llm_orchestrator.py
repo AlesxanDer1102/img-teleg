@@ -4,7 +4,9 @@ import os
 
 from llm_parsing import JSONExtractionError, extract_json, response_text
 
+from .diversity import drop_near_duplicates
 from .schema import RecipeValidator, default_validator
+from .style_catalog import DEFAULT_SHORTLIST, as_prompt_lines, shortlist
 
 DEFAULT_MODEL = "claude-sonnet-5"
 
@@ -13,14 +15,38 @@ DEFAULT_MODEL = "claude-sonnet-5"
 # tokens, but a vague one burns far more deliberating — 600 was enough most of
 # the time and truncated the rest, which is the worst kind of limit to pick.
 ADJUST_MAX_TOKENS = 2000
-RECIPE_MAX_TOKENS = 4000
+# Each variant is ~14 numbers plus a rationale, and the budget also has to
+# cover thinking, so this scales with the requested count rather than sitting
+# at a fixed ceiling that quietly truncates the last variants.
+RECIPE_BASE_TOKENS = 2000
+RECIPE_TOKENS_PER_VARIANT = 700
 
-RECIPE_PROMPT = """Eres un director de arte fotografico. Dado este contexto de una
-imagen, genera {n_variants} variantes de edicion CLARAMENTE distintas en enfoque
-editorial (por ejemplo: una fiel/natural, una editorial de alto contraste, una
-calida/nostalgica).
+RECIPE_PROMPT = """Eres un director de arte fotografico especializado en redes
+sociales. Dado este contexto de una imagen, genera {n_variants} variantes de
+edicion CLARAMENTE distintas entre si.
 
-No repitas el mismo enfoque con numeros ligeramente distintos.
+{brief_block}Cada variante debe ser un look reconocible, con identidad propia.
+
+REGLA DE VARIEDAD, es lo mas importante: las {n_variants} tienen que diferir en
+ENFOQUE, no en numeros. Cubri rangos distintos entre ellas:
+- que no todas tengan el mismo signo de contraste (alguna suave, alguna dura)
+- que no todas viren al mismo lado (alguna calida, alguna fria, alguna neutra)
+- que al menos una sea de saturacion muy baja o monocroma
+- que al menos una sea limpia y fiel, sin estilo marcado
+Si dos variantes se verian casi iguales en una miniatura, reemplaza una.
+
+Preseleccione estos looks como los mas afines a la escena. Elegi los
+{n_variants} que MEJOR le queden a ESTA imagen concreta, no los primeros de la
+lista: descartá los que no le sienten aunque figuren aca.
+
+{catalog}
+
+Podes proponer un look propio si ninguno le sienta bien. Priorizá los que
+funcionan en feed de redes: legibles en miniatura y con color con caracter.
+
+En el campo "rationale" explicá en UNA frase corta por que ese look le queda
+bien a esta foto en particular. Lo lee el usuario para elegir, asi que hablá de
+la imagen, no de los numeros.
 
 Contexto de la imagen:
 {context_json}
@@ -41,10 +67,18 @@ Responde SOLO con un JSON (sin texto adicional, sin markdown):
       "skin_smoothing": float,
       "vignette": float,
       "grain": float,
+      "fade": float,
+      "split_tone_shadows": float,
+      "split_tone_highlights": float,
       "rationale": "explicacion breve en espanol"
     }}
   ]
-}}"""
+}}
+
+Sobre los tres controles de look:
+- fade (0 a 0.6): levanta el negro. Alto = matte, film, vintage. 0 = negro puro.
+- split_tone_shadows y split_tone_highlights (-1 a 1): negativo enfria a cyan,
+  positivo calienta a ambar. Sombras frias con altas luces calidas = cine."""
 
 ADJUST_PROMPT = """Esta es la receta de edicion actual:
 {variant_json}
@@ -79,19 +113,32 @@ class ClaudeRecipeGenerator:
             self._client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
         return self._client
 
-    def generate(self, context: dict, n_variants: int = 3) -> dict:
+    def generate(self, context: dict, n_variants: int = 3,
+                 brief: str | None = None) -> dict:
+        # Twice the requested count gives the model room to reject a few
+        # without falling back on looks that do not suit the scene.
+        looks = shortlist(context, limit=max(DEFAULT_SHORTLIST, n_variants * 2))
         prompt = RECIPE_PROMPT.format(
             n_variants=n_variants,
+            brief_block=_brief_block(brief),
+            catalog=as_prompt_lines(looks),
             context_json=json.dumps(context, ensure_ascii=False),
         )
-        recipe = self._ask(prompt, max_tokens=RECIPE_MAX_TOKENS)
+        recipe = self._ask(
+            prompt,
+            max_tokens=RECIPE_BASE_TOKENS + RECIPE_TOKENS_PER_VARIANT * n_variants,
+        )
 
         variants = recipe.get("variants")
         if not isinstance(variants, list) or not variants:
             raise RecipeError("the model returned no variants")
 
         recipe["variants"] = _ensure_unique_names(variants[:n_variants])
-        return self._validator.validate_recipe(recipe, scene=context.get("scene", "urbano"))
+        validated = self._validator.validate_recipe(
+            recipe, scene=context.get("scene", "urbano")
+        )
+        validated["variants"] = drop_near_duplicates(validated["variants"])
+        return validated
 
     def adjust(self, variant: dict, instruction: str, scene: str) -> dict:
         prompt = ADJUST_PROMPT.format(
@@ -124,6 +171,24 @@ class ClaudeRecipeGenerator:
             return extract_json(response_text(response))
         except JSONExtractionError as exc:
             raise RecipeError(str(exc)) from exc
+
+
+def _brief_block(brief: str | None) -> str:
+    """The user's own words, placed above everything else in the prompt.
+
+    Kept as a separate block rather than folded into the context JSON so the
+    model reads it as an instruction, not as another analysed attribute.
+    """
+    text = (brief or "").strip()
+    if not text:
+        return ""
+    return (
+        f'EL USUARIO PIDIO ESTO: "{text}"\n\n'
+        "Apuntá TODAS las variantes a ese pedido: es el eje de la propuesta.\n"
+        "Segui variandolas entre si dentro de ese pedido, en intensidad y en\n"
+        "matiz, para que pueda elegir. Si el pedido no le sienta a la escena,\n"
+        "igual respetalo y decilo en el rationale.\n\n"
+    )
 
 
 def _ensure_unique_names(variants: list[dict]) -> list[dict]:

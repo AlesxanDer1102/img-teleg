@@ -11,6 +11,8 @@ WB_STRENGTH = 0.15          # channel gain per 3000 K of deviation
 TONE_STRENGTH = 0.3         # how hard highlights/shadows push
 GRAIN_SIGMA = 0.05          # noise sigma at amount 1.0
 DEFAULT_SHARPENING = 0.3
+FADE_LIFT = 0.18            # black-point lift at amount 1.0
+SPLIT_TONE_STRENGTH = 0.08  # channel shift at full tint
 
 
 def apply_exposure(img: np.ndarray, ev: float) -> np.ndarray:
@@ -107,6 +109,43 @@ def apply_vignette(img: np.ndarray, amount: float) -> np.ndarray:
     return np.clip(img * falloff[..., None], 0.0, 1.0)
 
 
+def apply_fade(img: np.ndarray, amount: float) -> np.ndarray:
+    """Lift the black point: the matte shadow that reads as film.
+
+    Contrast pivots on mid-gray and leaves black at zero; fade raises the floor
+    instead, so the darkest tone in the frame is a soft grey rather than pure
+    black. It is the single most recognisable trait of a film emulation.
+    """
+    if amount <= 0.0:
+        return img
+
+    lift = amount * FADE_LIFT
+    return np.clip(lift + img * (1.0 - lift), 0.0, 1.0)
+
+
+def apply_split_tone(img: np.ndarray, shadows: float, highlights: float) -> np.ndarray:
+    """Tint dark and bright zones independently.
+
+    Negative is cool (teal), positive is warm (amber). Cool shadows under warm
+    highlights is the teal-and-orange cinema grade; warm shadows read vintage.
+    Weighting by luminance keeps each tint in its own zone.
+    """
+    if shadows == 0.0 and highlights == 0.0:
+        return img
+
+    luminance = img.mean(axis=2, keepdims=True)
+    out = img.copy()
+
+    for mask, amount in ((1.0 - luminance, shadows), (luminance, highlights)):
+        if amount == 0.0:
+            continue
+        shift = mask * amount * SPLIT_TONE_STRENGTH
+        out[..., 0:1] += shift
+        out[..., 2:3] -= shift
+
+    return np.clip(out, 0.0, 1.0)
+
+
 def apply_grain(img: np.ndarray, amount: float, seed: int | None = None) -> np.ndarray:
     """Monochrome gaussian grain. Seeded, so a re-render is reproducible."""
     if amount <= 0.0:
@@ -133,6 +172,11 @@ def apply_recipe(img: np.ndarray, params: dict) -> np.ndarray:
     out = apply_clarity(out, float(params.get("clarity", 0.0)))
     out = apply_saturation_vibrance(out, float(params.get("saturation", 0.0)),
                                     float(params.get("vibrance", 0.0)))
+    out = apply_split_tone(out, float(params.get("split_tone_shadows", 0.0)),
+                           float(params.get("split_tone_highlights", 0.0)))
+    # Fade last among the tonal stages: lifting the floor before contrast would
+    # let contrast pull it straight back down.
+    out = apply_fade(out, float(params.get("fade", 0.0)))
     out = apply_sharpening(out, float(params.get("sharpening", DEFAULT_SHARPENING)))
     out = apply_vignette(out, float(params.get("vignette", 0.0)))
     out = apply_grain(out, float(params.get("grain", 0.0)),

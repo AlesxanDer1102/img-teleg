@@ -46,23 +46,32 @@ python -m bot.telegram_bot
 From the phone: send the DNG and the JPEG **as documents**, not as photos, so
 Telegram does not recompress them. They are paired by filename.
 
-## Sending one photo (JPEG-only)
+## The conversation
 
-The full pipeline wants both files: the JPEG is what the vision model reads —
-it cannot decode a DNG — and the DNG is what the pixel work runs on, because
-8-bit JPEG has already thrown away the highlight and shadow latitude.
-
-Sending only a JPEG still works. A lone JPEG waits `SOLO_JPEG_SECONDS` (default
-20) for its sibling; if no DNG arrives, the edit runs on the JPEG alone by
-swapping in `JpegFallbackDecoder`. Everything above the decoder is unchanged —
-same analysis, same variants, same exports — just 8-bit input.
-
-```env
-SOLO_JPEG_SECONDS=20   # 0 requires the full pair, as before
+```
+send a JPG  ──▶  6 edits, each captioned with why it suits the photo
+                      │
+                 tap one
+                      │
+      ┌───────────────┼───────────────┐
+ quick tweak     type a change     ask a format
+ (buttons)       ("mas calida")           │
+      └───────────────┴──────────────▶ format ──▶ file
 ```
 
-A lone **DNG** is never processed on its own: without a readable sibling there
-is nothing to analyse. It waits for its JPEG.
+**The caption is a brief.** Send the photo with `algo oscuro y dramatico` and
+every variant aims there, still varying among themselves so there is something
+to choose between. Send no caption and the scene decides.
+
+**A tweak never ends the flow.** Adjusting re-renders and shows a preview, then
+asks which format you want — the crop you finally need is rarely the one you
+were looking at while tuning colour.
+
+**JPG only, for now.** A DNG gets a plain explanation instead of silence: this
+phone writes JPEG XL compressed RAW that the bundled LibRaw cannot decode.
+`bot/pairing.py` keeps the DNG+JPEG pairing logic, dormant, for when that
+changes. Photos sent compressed are accepted too, with a note that sending as a
+file preserves more quality.
 
 ## Large DNGs: the 20 MB download ceiling
 

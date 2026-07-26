@@ -10,11 +10,17 @@ global:
   skin_smoothing: [0.0, 0.4]
   vignette: [0.0, 0.3]
   grain: [0.0, 0.3]
+  # Film-look controls. Negative tint is cool/teal, positive is warm/amber.
+  fade: [0.0, 0.6]
+  split_tone_shadows: [-1.0, 1.0]
+  split_tone_highlights: [-1.0, 1.0]
 
 by_scene:
   retrato:
     skin_smoothing: [0.1, 0.4]
     saturation: [-0.2, 0.2]
+    # Green shadows on skin look sickly; keep portrait shadows neutral-to-warm.
+    split_tone_shadows: [-0.4, 1.0]
   paisaje:
     clarity: [0.1, 0.4]
     vibrance: [0.0, 0.4]
@@ -24,4 +30,4 @@ by_scene:
     shadows: [0.1, 0.5]
     grain: [0.0, 0.3]
 
-variant_count_default: 3
+variant_count_default: 6
