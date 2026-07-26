@@ -1,0 +1,13 @@
+# NOTE: do NOT add opencv-python here. mediapipe depends on
+# opencv-contrib-python, and installing both puts two `cv2` modules on the
+# path. The contrib build is a strict superset.
+python-telegram-bot>=21.4
+anthropic>=0.34.0
+rawpy>=0.21.0
+opencv-contrib-python>=4.10.0
+numpy>=1.26.0
+Pillow>=10.4.0
+mediapipe>=0.10.30
+pyyaml>=6.0.1
+python-dotenv>=1.0.1
+exifread>=3.0.0

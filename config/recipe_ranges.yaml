@@ -1,0 +1,27 @@
+global:
+  exposure: [-0.5, 0.5]
+  contrast: [-0.4, 0.4]
+  highlights: [-0.5, 0.2]
+  shadows: [-0.2, 0.5]
+  white_balance_kelvin: [2800, 8000]
+  saturation: [-0.4, 0.4]
+  vibrance: [-0.3, 0.4]
+  clarity: [-0.3, 0.4]
+  skin_smoothing: [0.0, 0.4]
+  vignette: [0.0, 0.3]
+  grain: [0.0, 0.3]
+
+by_scene:
+  retrato:
+    skin_smoothing: [0.1, 0.4]
+    saturation: [-0.2, 0.2]
+  paisaje:
+    clarity: [0.1, 0.4]
+    vibrance: [0.0, 0.4]
+  urbano:
+    contrast: [0.0, 0.4]
+  nocturna:
+    shadows: [0.1, 0.5]
+    grain: [0.0, 0.3]
+
+variant_count_default: 3

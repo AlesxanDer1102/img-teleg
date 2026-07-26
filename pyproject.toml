@@ -1,0 +1,9 @@
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+bdd_features_base_dir = "tests/features"
+addopts = "-q --strict-markers"
+markers = [
+    "requires_rawpy: needs the rawpy native decoder installed",
+    "requires_mediapipe: needs mediapipe installed",
+]

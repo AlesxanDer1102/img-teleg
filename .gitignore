@@ -1,0 +1,10 @@
+.env
+venv/
+outputs/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.atl/
+models/

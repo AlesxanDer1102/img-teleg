@@ -1,0 +1,194 @@
+"""Telegram adapter: I/O only, no editing logic.
+
+Every decision lives in orchestrator.py. This file downloads files, calls the
+session, and pushes bytes back to the chat.
+"""
+import asyncio
+import logging
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    Update,
+)
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from bot.pairing import FilePairBuffer, UnsupportedFileError
+from orchestrator import AgentDeps, EditingSession, NotRenderedError, UnknownVariantError
+from pipeline.export import PLATFORM_PRESETS
+
+load_dotenv()
+
+logging.basicConfig(
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO
+)
+logger = logging.getLogger("foto-agente")
+
+INCOMING_DIR = Path(os.environ.get("OUTPUT_DIR", "outputs")) / "incoming"
+
+sessions: dict[int, EditingSession] = {}
+pairs = FilePairBuffer()
+
+WELCOME = (
+    "Enviame el DNG y el JPEG de Expert RAW *como archivo* (no como foto), "
+    "uno tras otro. Los emparejo por nombre y te devuelvo variantes para elegir."
+)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(WELCOME)
+
+
+async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    document = update.message.document
+
+    INCOMING_DIR.mkdir(parents=True, exist_ok=True)
+    local_path = INCOMING_DIR / document.file_name
+
+    telegram_file = await document.get_file()
+    await telegram_file.download_to_drive(local_path)
+
+    try:
+        pair = pairs.offer(chat_id, local_path)
+    except UnsupportedFileError as exc:
+        await update.message.reply_text(f"⚠️ {exc}")
+        return
+
+    if pair is None:
+        await update.message.reply_text("Recibido. Esperando el archivo hermano...")
+        return
+
+    await update.message.reply_text("📷 Par completo. Analizando...")
+    await _run_session(update, chat_id, pair)
+
+
+async def _run_session(update: Update, chat_id: int, pair) -> None:
+    """Analysis and rendering are CPU-bound, so they run off the event loop."""
+    deps = AgentDeps.default()
+    session = EditingSession(pair.dng, pair.jpeg, deps=deps)
+    sessions[chat_id] = session
+
+    try:
+        await asyncio.to_thread(session.run_analysis_and_recipe)
+        await update.message.reply_text("🔄 Generando variantes...")
+        variants = await asyncio.to_thread(session.render_variants)
+    except Exception as exc:
+        logger.exception("session failed for chat %s", chat_id)
+        await update.message.reply_text(f"❌ No pude procesar la foto: {exc}")
+        return
+
+    await _send_album(update, variants)
+    await update.message.reply_text(
+        "Elegi una variante:",
+        reply_markup=_keyboard("select", session.variant_names()),
+    )
+
+
+async def _send_album(update: Update, variants: dict[str, Path]) -> None:
+    media, handles = [], []
+    try:
+        for name, path in variants.items():
+            handle = open(path, "rb")
+            handles.append(handle)
+            media.append(InputMediaPhoto(handle, caption=name))
+        await update.message.reply_media_group(media)
+    finally:
+        for handle in handles:
+            handle.close()
+
+
+async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    chat_id = query.message.chat_id
+    session = sessions.get(chat_id)
+    if session is None:
+        await query.message.reply_text("Sesion expirada, enviame la foto de nuevo.")
+        return
+
+    action, value = query.data.split(":", 1)
+
+    if action == "select":
+        context.chat_data["selected_variant"] = value
+        await query.message.reply_text(
+            f"Variante '{value}' seleccionada. Escribi un ajuste (ej: 'mas calida') "
+            "o elegi plataforma:",
+            reply_markup=_keyboard("export", sorted(PLATFORM_PRESETS)),
+        )
+        return
+
+    if action == "export":
+        variant = context.chat_data.get("selected_variant")
+        if variant is None:
+            await query.message.reply_text("Elegi primero una variante.")
+            return
+        await _deliver(query.message, session.finalize_for_platform, variant, value)
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    session = sessions.get(chat_id)
+    variant = context.chat_data.get("selected_variant")
+
+    if session is None or variant is None:
+        await update.message.reply_text("Primero enviame una foto y elegi una variante.")
+        return
+
+    await update.message.reply_text("🔄 Reajustando...")
+    await _deliver(update.message, session.adjust_and_rerender, variant,
+                   update.message.text)
+
+
+async def _deliver(message, action, *args) -> None:
+    """Run a blocking render and send the result, reporting failures in chat."""
+    try:
+        path = await asyncio.to_thread(action, *args)
+    except (NotRenderedError, UnknownVariantError) as exc:
+        await message.reply_text(f"⚠️ {exc}")
+        return
+    except Exception as exc:
+        logger.exception("render failed")
+        await message.reply_text(f"❌ Fallo el render: {exc}")
+        return
+
+    with open(path, "rb") as handle:
+        await message.reply_document(handle, filename=path.name)
+
+
+def _keyboard(action: str, values) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton(value, callback_data=f"{action}:{value}")]
+         for value in values]
+    )
+
+
+def main():
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise SystemExit("TELEGRAM_BOT_TOKEN is not set — copy .env.example to .env")
+
+    app = Application.builder().token(token).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+    app.add_handler(CallbackQueryHandler(handle_button))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+
+    logger.info("polling started")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
