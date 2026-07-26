@@ -50,8 +50,9 @@ API_BASE_URL = (os.environ.get("TELEGRAM_API_BASE_URL") or "").strip().rstrip("/
 LOCAL_MODE = bool(API_BASE_URL)
 
 # How long a lone JPEG waits for its DNG before the edit runs on the JPEG alone.
-# Without this the common case — one photo, no local Bot API server — stalls
-# forever on a sibling that is never coming. Set to 0 to require the full pair.
+# 0 starts immediately — the right setting when you only ever send JPEGs, since
+# otherwise every photo pays the wait for a sibling that is never coming.
+# A negative value restores the original behaviour: wait indefinitely.
 SOLO_JPEG_SECONDS = float(os.environ.get("SOLO_JPEG_SECONDS", 20))
 
 sessions: dict[int, EditingSession] = {}
@@ -103,14 +104,22 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if pair is None:
-        if local_path.suffix.lower() != ".dng" and SOLO_JPEG_SECONDS > 0:
-            await update.message.reply_text(
-                f"Recibido. Espero el DNG {SOLO_JPEG_SECONDS:.0f}s; "
-                "si no llega, edito sobre el JPEG."
-            )
-            _schedule_solo(update, chat_id, local_path.stem)
-        else:
+        is_jpeg = local_path.suffix.lower() != ".dng"
+        if not is_jpeg or SOLO_JPEG_SECONDS < 0:
             await update.message.reply_text("Recibido. Esperando el archivo hermano...")
+            return
+
+        if SOLO_JPEG_SECONDS == 0:
+            jpeg = pairs.take_solo_jpeg(chat_id, local_path.stem)
+            await update.message.reply_text("📷 Recibido. Analizando...")
+            await _run_session(update, chat_id, jpeg, jpeg, jpeg_only=True)
+            return
+
+        await update.message.reply_text(
+            f"Recibido. Espero el DNG {SOLO_JPEG_SECONDS:.0f}s; "
+            "si no llega, edito sobre el JPEG."
+        )
+        _schedule_solo(update, chat_id, local_path.stem)
         return
 
     pending = _solo_tasks.pop((chat_id, pair.stem), None)

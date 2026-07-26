@@ -84,8 +84,13 @@ def test_every_platform_can_be_finalised_from_a_live_session(session, platform):
     session.render_variants()
 
     out = session.finalize_for_platform("natural", platform)
+    expected = PLATFORM_PRESETS[platform]["size"]
     with Image.open(out) as img:
-        assert img.size == PLATFORM_PRESETS[platform]["size"]
+        if expected is None:
+            # `original` keeps the decoded frame, so it must not be 1080-capped.
+            assert img.size == (900, 600)
+        else:
+            assert img.size == expected
 
 
 def test_a_jpeg_fallback_decoder_satisfies_the_raw_decoder_port(photo):

@@ -22,6 +22,11 @@ _PLATFORM_WORDS = {
     "ig": "instagram",
     "tiktok": "tiktok",
     "tik": "tiktok",
+    "original": "original",
+    "completa": "original",
+    "full": "original",
+    "maxima": "original",
+    "hd": "original",
 }
 
 # Words that pick one preset within a family.

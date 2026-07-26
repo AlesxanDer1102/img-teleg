@@ -5,11 +5,16 @@ from typing import Sequence
 import numpy as np
 from PIL import Image
 
+# `ratio: None` keeps the source framing, `size: None` keeps the source pixels.
+# The social presets cap at 1080 px because that is all those platforms serve;
+# `original` exists for keeping the edit itself, where throwing away 95% of a
+# 24 MP frame to fit a feed is the wrong trade.
 PLATFORM_PRESETS = {
     "instagram_feed": {"ratio": (4, 5), "size": (1080, 1350)},
     "instagram_square": {"ratio": (1, 1), "size": (1080, 1080)},
     "instagram_story": {"ratio": (9, 16), "size": (1080, 1920)},
     "tiktok": {"ratio": (9, 16), "size": (1080, 1920)},
+    "original": {"ratio": None, "size": None},
 }
 
 
@@ -54,16 +59,16 @@ def export_for_platform(img: np.ndarray, platform: str, faces: Sequence[dict],
             f"{', '.join(sorted(PLATFORM_PRESETS))}"
         )
 
-    cropped, _ = smart_crop(img, preset["ratio"], faces)
+    ratio, size = preset["ratio"], preset["size"]
+    cropped = img if ratio is None else smart_crop(img, ratio, faces)[0]
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     pixels = (np.clip(cropped, 0.0, 1.0) * 255.0).round().astype(np.uint8)
     with Image.fromarray(pixels) as raw_img:
-        raw_img.resize(preset["size"], Image.LANCZOS).save(
-            output_path, "JPEG", quality=quality, subsampling=0
-        )
+        final = raw_img if size is None else raw_img.resize(size, Image.LANCZOS)
+        final.save(output_path, "JPEG", quality=quality, subsampling=0)
 
     return output_path
 

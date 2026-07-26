@@ -51,8 +51,30 @@ def test_the_crop_window_never_leaves_the_source():
 def test_every_preset_writes_a_file_of_the_declared_size(tmp_path, platform):
     out = export_for_platform(_image(3000, 2000), platform, [],
                               tmp_path / f"{platform}.jpg")
+    expected = PLATFORM_PRESETS[platform]["size"] or (3000, 2000)
     with Image.open(out) as img:
-        assert img.size == PLATFORM_PRESETS[platform]["size"]
+        assert img.size == expected
+
+
+def test_the_original_preset_neither_crops_nor_resamples(tmp_path):
+    """The point of `original` is that no pixel is invented or discarded."""
+    out = export_for_platform(_image(3000, 2000), "original", [],
+                              tmp_path / "full.jpg")
+
+    with Image.open(out) as img:
+        assert img.size == (3000, 2000)
+
+
+def test_the_original_preset_ignores_faces_instead_of_recentring(tmp_path):
+    """With no crop there is no window to move, so faces cannot change framing."""
+    faces = [{"x": 0.9, "y": 0.9, "w": 0.05, "h": 0.05, "confidence": 0.9}]
+
+    with_faces = export_for_platform(_image(1200, 900), "original", faces,
+                                     tmp_path / "a.jpg")
+    without = export_for_platform(_image(1200, 900), "original", [],
+                                  tmp_path / "b.jpg")
+
+    assert with_faces.read_bytes() == without.read_bytes()
 
 
 def test_the_output_directory_is_created_on_demand(tmp_path):
