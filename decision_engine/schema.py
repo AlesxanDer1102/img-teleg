@@ -9,6 +9,8 @@ from pathlib import Path
 
 import yaml
 
+from pipeline.hsl import normalise_hsl
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_RANGES_PATH = PROJECT_ROOT / "config" / "recipe_ranges.yaml"
 
@@ -26,6 +28,14 @@ NEUTRAL_DEFAULTS: dict[str, float] = {
     "skin_smoothing": 0.0,
     "vignette": 0.0,
     "grain": 0.0,
+    "fade": 0.0,
+    "split_tone_shadows": 0.0,
+    "split_tone_highlights": 0.0,
+    "tint": 0.0,
+    "blacks": 0.0,
+    "whites": 0.0,
+    "glow": 0.0,
+    "dehaze": 0.0,
 }
 
 INTEGER_PARAMS = frozenset({"white_balance_kelvin"})
@@ -64,6 +74,15 @@ class RecipeValidator:
             value = _as_number(validated.get(param, neutral), fallback=neutral)
             value = _clamp(value, low, high)
             validated[param] = int(round(value)) if param in INTEGER_PARAMS else value
+
+        # `hsl` is nested and sparse, so it cannot go through the flat loop.
+        # Normalising here means the pixel stage always receives a dict it can
+        # trust, whatever the model wrote — including nothing at all.
+        hsl = normalise_hsl(variant.get("hsl"))
+        if hsl:
+            validated["hsl"] = hsl
+        else:
+            validated.pop("hsl", None)
 
         return validated
 

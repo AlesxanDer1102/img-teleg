@@ -132,3 +132,83 @@ looks:
     suits:
       scene: [retrato, paisaje]
       lighting: [contraluz, golden_hour]
+
+  # --- Looks que dependen de HSL, glow, tint o blacks/whites -----------------
+  # Todos estos eran inexpresables con solo controles globales de tono.
+
+  - name: teal_orange_real
+    description: >-
+      etalonaje de cine de verdad: cyans y azules empujados a turquesa profundo,
+      naranjas y rojos calentados e intensificados por separado, contraste alto
+    suits:
+      scene: [paisaje, urbano, retrato, nocturna]
+      lighting: [golden_hour, luz_dura, contraluz]
+
+  - name: verde_melancolico
+    description: >-
+      verdes desaturados y virados a oliva, tint hacia verde, contraste bajo,
+      negros levantados; el look de bosque y naturaleza sobrio
+    suits:
+      scene: [paisaje, urbano, macro]
+
+  - name: neutro_limpio
+    description: >-
+      piel calida y limpia, verdes y azules bajados para que no compitan,
+      saturacion contenida, negros apenas levantados; minimalista
+    suits:
+      scene: [retrato, producto, comida]
+      lighting: [interior, contraluz]
+
+  - name: neon_ciudad
+    description: >-
+      magentas y cyans saturados, verdes apagados, negros aplastados,
+      halo en las luces; noche urbana de neon
+    suits:
+      scene: [nocturna, urbano]
+      lighting: [nocturna]
+
+  - name: ensueno_halo
+    description: >-
+      halo fuerte en altas luces, bruma agregada, contraste bajo, negros muy
+      levantados, color pastel; onirico y suave
+    suits:
+      scene: [retrato, paisaje, macro]
+      lighting: [contraluz, golden_hour]
+
+  - name: tropical_vivido
+    description: >-
+      cyans del agua profundos y saturados, verdes vegetales vivos, dehaze alto,
+      blancos abiertos; postal de viaje
+    suits:
+      scene: [paisaje, evento]
+      lighting: [luz_dura, golden_hour]
+
+  - name: tierra_apagada
+    description: >-
+      toda la paleta llevada a beige y terracota, verdes y azules muy
+      desaturados, negros levantados, contraste bajo
+    suits:
+      scene: [retrato, urbano, producto, comida]
+
+  - name: calle_crudo
+    description: >-
+      negros aplastados, blancos abiertos, saturacion baja con azules frios,
+      grano alto y claridad dura; documental de calle
+    suits:
+      scene: [urbano, evento, nocturna]
+
+  - name: atardecer_halacion
+    description: >-
+      naranjas y rojos empujados, halo calido derramandose de las luces,
+      negros levantados, grano medio; film de hora dorada
+    suits:
+      scene: [paisaje, retrato, evento]
+      lighting: [golden_hour, contraluz]
+
+  - name: azul_hora
+    description: >-
+      azules y cyans profundos y luminosos, tint frio, naranjas de las luces
+      artificiales preservados, contraste medio; la hora azul
+    suits:
+      scene: [nocturna, urbano, paisaje]
+      lighting: [nocturna, interior]

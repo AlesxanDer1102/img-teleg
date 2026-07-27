@@ -85,15 +85,44 @@ Responde SOLO con un JSON (sin texto adicional, sin markdown):
       "fade": float,
       "split_tone_shadows": float,
       "split_tone_highlights": float,
+      "tint": float,
+      "blacks": float,
+      "whites": float,
+      "glow": float,
+      "dehaze": float,
+      "hsl": {{"banda": {{"hue": float, "sat": float, "lum": float}}}},
       "rationale": "explicacion breve en espanol"
     }}
   ]
 }}
 
-Sobre los tres controles de look:
+CONTROLES DE LOOK
+
 - fade (0 a 0.6): levanta el negro. Alto = matte, film, vintage. 0 = negro puro.
-- split_tone_shadows y split_tone_highlights (-1 a 1): negativo enfria a cyan,
-  positivo calienta a ambar. Sombras frias con altas luces calidas = cine."""
+- split_tone_shadows / split_tone_highlights (-1 a 1): tiñen por LUMINANCIA.
+  Negativo enfria a cyan, positivo calienta a ambar.
+- tint (-0.6 a 0.6): el otro eje del balance de blancos. Negativo verde,
+  positivo magenta. Sirve para limpiar piel o para el look verde apagado.
+- blacks / whites (-1 a 1): mueven los extremos del rango sin tocar el medio.
+  blacks negativo aplasta el negro, whites positivo abre el blanco.
+- glow (0 a 0.8): halacion, la luz que se derrama de las altas luces. Es
+  espacial: ningun otro control lo produce. Clave en looks de ensueno y film.
+- dehaze (-0.6 a 0.8): positivo corta la bruma, negativo la agrega.
+- hsl: AJUSTE POR COLOR, y es el mas potente. Bandas validas: red, orange,
+  yellow, green, aqua, blue, purple, magenta. Por banda podes dar hue (corre
+  el tono), sat (satura) y lum (aclara u oscurece), cada uno de -1 a 1.
+  Incluí SOLO las bandas que querés mover.
+
+CUANDO USAR hsl EN LUGAR DE split_tone
+El split tone separa por claro/oscuro, asi que no distingue objetos: si el
+sujeto calido esta en sombra, recibe el tinte frio igual. Cuando el pedido
+nombra COLORES o COSAS concretas ("agua turquesa", "pelaje dorado", "verdes
+apagados", "cielo profundo"), usá hsl, que es lo unico que puede empujar dos
+colores en direcciones opuestas.
+
+Ejemplo de teal & orange de verdad:
+"hsl": {{"aqua": {{"sat": 0.4, "lum": -0.2}}, "blue": {{"sat": 0.3, "hue": -0.2}},
+        "orange": {{"sat": 0.35, "lum": 0.1}}, "red": {{"sat": 0.2}}}}"""
 
 ADJUST_PROMPT = """Esta es la receta de edicion actual:
 {variant_json}

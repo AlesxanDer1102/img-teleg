@@ -14,6 +14,14 @@ global:
   fade: [0.0, 0.6]
   split_tone_shadows: [-1.0, 1.0]
   split_tone_highlights: [-1.0, 1.0]
+  # Second white-balance axis: negative green, positive magenta.
+  tint: [-0.6, 0.6]
+  # Range endpoints, moved independently of contrast.
+  blacks: [-1.0, 1.0]
+  whites: [-1.0, 1.0]
+  # Optical simulation: halation, and atmospheric veil (negative adds haze).
+  glow: [0.0, 0.8]
+  dehaze: [-0.6, 0.8]
 
 by_scene:
   retrato:
@@ -21,13 +29,28 @@ by_scene:
     saturation: [-0.2, 0.2]
     # Green shadows on skin look sickly; keep portrait shadows neutral-to-warm.
     split_tone_shadows: [-0.4, 1.0]
+    # Same reason on the second axis: green skin reads as illness.
+    tint: [-0.15, 0.4]
+    # Dehaze eats skin texture before it clears anything worth clearing.
+    dehaze: [-0.4, 0.3]
   paisaje:
     clarity: [0.1, 0.4]
     vibrance: [0.0, 0.4]
+    dehaze: [-0.3, 0.8]
   urbano:
     contrast: [0.0, 0.4]
   nocturna:
     shadows: [0.1, 0.5]
     grain: [0.0, 0.3]
+    # Night light sources are what halation was made for.
+    glow: [0.0, 0.8]
+  producto:
+    # A product shot has to show the product, not a mood.
+    glow: [0.0, 0.2]
+    fade: [0.0, 0.2]
+    tint: [-0.2, 0.2]
+  comida:
+    tint: [-0.1, 0.4]
+    glow: [0.0, 0.3]
 
 variant_count_default: 6
