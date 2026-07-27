@@ -11,6 +11,7 @@ from bot.intent import detect_platform
     ("lo quiero para historias de instagram", "instagram_story"),
     ("para tiktok", "tiktok"),
     ("subilo a TikTok", "tiktok"),
+    ("un retrato para instagram", "instagram_portrait"),
 ])
 def test_a_named_format_resolves_to_one_preset(text, expected):
     request = detect_platform(text)
@@ -23,13 +24,14 @@ def test_a_named_format_resolves_to_one_preset(text, expected):
     "para IG",
 ])
 def test_an_ambiguous_family_asks_instead_of_guessing(text):
-    """Three instagram crops exist; picking one silently would be wrong."""
+    """Four instagram crops exist; picking one silently would be wrong."""
     request = detect_platform(text)
     assert request is not None
     assert request.platform is None
     assert request.family == "instagram"
     assert set(request.options) == {
-        "instagram_feed", "instagram_square", "instagram_story",
+        "instagram_feed", "instagram_portrait", "instagram_square",
+        "instagram_story",
     }
 
 

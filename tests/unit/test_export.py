@@ -56,6 +56,29 @@ def test_every_preset_writes_a_file_of_the_declared_size(tmp_path, platform):
         assert img.size == expected
 
 
+def test_a_crop_smaller_than_the_preset_is_not_upscaled(tmp_path):
+    """Stretching 600 px to 1080 invents detail and costs bytes for nothing."""
+    out = export_for_platform(_image(600, 750), "instagram_feed", [],
+                              tmp_path / "small.jpg")
+    with Image.open(out) as img:
+        assert img.size == (600, 750)
+
+
+def test_a_downscale_is_followed_by_output_sharpening(tmp_path):
+    """A hard edge keeps its bite after the reduction, not just its average."""
+    source = np.full((2000, 2000, 3), 0.2, dtype=np.float32)
+    source[:, 1000:] = 0.8
+    out = export_for_platform(source, "instagram_square", [], tmp_path / "edge.jpg")
+
+    with Image.open(out) as img:
+        pixels = np.asarray(img).astype(np.float32) / 255.0
+
+    # Unsharp overshoots on both sides of the edge; plain area averaging cannot
+    # produce a value outside the source range.
+    assert pixels.min() < 0.2 - 0.02
+    assert pixels.max() > 0.8 + 0.02
+
+
 def test_the_original_preset_neither_crops_nor_resamples(tmp_path):
     """The point of `original` is that no pixel is invented or discarded."""
     out = export_for_platform(_image(3000, 2000), "original", [],

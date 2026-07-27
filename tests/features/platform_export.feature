@@ -8,11 +8,17 @@ Feature: Platform export
     Then the exported file is <width> by <height> pixels
 
     Examples:
-      | platform          | width | height |
-      | instagram_feed    | 1080  | 1350   |
-      | instagram_square  | 1080  | 1080   |
-      | instagram_story   | 1080  | 1920   |
-      | tiktok            | 1080  | 1920   |
+      | platform           | width | height |
+      | instagram_feed     | 1080  | 1350   |
+      | instagram_portrait | 1080  | 1440   |
+      | instagram_square   | 1080  | 1080   |
+      | instagram_story    | 1080  | 1920   |
+      | tiktok             | 1080  | 1920   |
+
+  Scenario: A source smaller than the preset is exported at its own size
+    Given a rendered image of 800 by 800 pixels
+    When it is exported for "instagram_square"
+    Then the exported file is 800 by 800 pixels
 
   Scenario: A face near the edge stays inside the square crop
     Given a rendered image of 3000 by 2000 pixels

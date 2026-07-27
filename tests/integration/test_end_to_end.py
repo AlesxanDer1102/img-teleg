@@ -84,13 +84,23 @@ def test_every_platform_can_be_finalised_from_a_live_session(session, platform):
     session.render_variants()
 
     out = session.finalize_for_platform("natural", platform)
-    expected = PLATFORM_PRESETS[platform]["size"]
+    preset = PLATFORM_PRESETS[platform]
     with Image.open(out) as img:
-        if expected is None:
-            # `original` keeps the decoded frame, so it must not be 1080-capped.
-            assert img.size == (900, 600)
-        else:
-            assert img.size == expected
+        width, height = img.size
+
+    if preset["size"] is None:
+        # `original` keeps the decoded frame, so it must not be 1080-capped.
+        assert (width, height) == (900, 600)
+        return
+
+    # The fixture is a 900x600 frame, smaller than every preset, so the export
+    # comes out at the crop's own size: upscaling to the preset would invent
+    # detail that is not in the source. The shape is what must still be exact.
+    ratio = preset["ratio"]
+    max_w, max_h = preset["size"]
+    assert width <= max_w and height <= max_h, "a preset must never be exceeded"
+    assert width <= 900 and height <= 600, "no pixel may be invented"
+    assert abs(width / height - ratio[0] / ratio[1]) < 0.01
 
 
 def test_a_jpeg_fallback_decoder_satisfies_the_raw_decoder_port(photo):

@@ -39,7 +39,10 @@ _SHAPE_WORDS = {
     "feed": "feed",
     "post": "feed",
     "publicacion": "feed",
-    "retrato": "feed",
+    # "retrato" reads as the 3:4 crop rather than the 4:5 one: Instagram calls
+    # that shape portrait, and it is the crop the app itself now defaults to.
+    "retrato": "portrait",
+    "portrait": "portrait",
     "square": "square",
     "cuadrado": "square",
     "cuadrada": "square",

@@ -2,20 +2,31 @@
 from pathlib import Path
 from typing import Sequence
 
+import cv2
 import numpy as np
 from PIL import Image
 
 # `ratio: None` keeps the source framing, `size: None` keeps the source pixels.
-# The social presets cap at 1080 px because that is all those platforms serve;
-# `original` exists for keeping the edit itself, where throwing away 95% of a
-# 24 MP frame to fit a feed is the wrong trade.
+# The social presets cap at 1080 px wide because that is all those platforms
+# serve; anything wider is downscaled on upload anyway. `original` exists for
+# keeping the edit itself, where throwing away 95% of a 24 MP frame to fit a
+# feed is the wrong trade.
 PLATFORM_PRESETS = {
     "instagram_feed": {"ratio": (4, 5), "size": (1080, 1350)},
+    "instagram_portrait": {"ratio": (3, 4), "size": (1080, 1440)},
     "instagram_square": {"ratio": (1, 1), "size": (1080, 1080)},
     "instagram_story": {"ratio": (9, 16), "size": (1080, 1920)},
     "tiktok": {"ratio": (9, 16), "size": (1080, 1920)},
     "original": {"ratio": None, "size": None},
 }
+
+# Reducing a 24 MP frame to 1080 px averages away most of the acuity the
+# full-size sharpening pass built, and the platform's own recompression eats
+# more. A fine-radius unsharp pass on the final pixels puts back the edge
+# contrast the reduction cost. Same idiom as `pipeline.adjustments`, tighter
+# radius because these are output pixels, not source ones.
+OUTPUT_SHARPEN_RADIUS = 0.8
+OUTPUT_SHARPEN_AMOUNT = 0.35
 
 
 class UnknownPlatformError(ValueError):
@@ -61,16 +72,40 @@ def export_for_platform(img: np.ndarray, platform: str, faces: Sequence[dict],
 
     ratio, size = preset["ratio"], preset["size"]
     cropped = img if ratio is None else smart_crop(img, ratio, faces)[0]
+    scaled = cropped if size is None else _fit(cropped, size)
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    pixels = (np.clip(cropped, 0.0, 1.0) * 255.0).round().astype(np.uint8)
-    with Image.fromarray(pixels) as raw_img:
-        final = raw_img if size is None else raw_img.resize(size, Image.LANCZOS)
+    # Quantise last: resampling and sharpening both read neighbouring pixels,
+    # and doing that in 8-bit throws away precision right before the step that
+    # needs it most.
+    pixels = (np.clip(scaled, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+    with Image.fromarray(pixels) as final:
         final.save(output_path, "JPEG", quality=quality, subsampling=0)
 
     return output_path
+
+
+def _fit(img: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Downscale to `size`, then restore the acuity the reduction cost.
+
+    Never upscales. A crop smaller than the preset has no detail to gain from
+    being stretched — only a heavier file and softer pixels, which the platform
+    then recompresses. Leaving it at its own size hands over every real pixel
+    there is and lets the platform do the upscale if it wants one.
+    """
+    target_w, target_h = size
+    height, width = img.shape[:2]
+    if width <= target_w and height <= target_h:
+        return img
+
+    # INTER_AREA averages every source pixel landing in a destination one,
+    # which is what a 6000 -> 1080 reduction needs; Lanczos rings at that ratio.
+    scaled = cv2.resize(np.ascontiguousarray(img), (target_w, target_h),
+                        interpolation=cv2.INTER_AREA)
+    blurred = cv2.GaussianBlur(scaled, (0, 0), sigmaX=OUTPUT_SHARPEN_RADIUS)
+    return np.clip(scaled + (scaled - blurred) * OUTPUT_SHARPEN_AMOUNT, 0.0, 1.0)
 
 
 def _face_centre(faces: Sequence[dict], axis: str, extent: int) -> float | None:
