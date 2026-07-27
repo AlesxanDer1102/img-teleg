@@ -74,3 +74,27 @@ def test_a_truncated_answer_is_reported_as_budget_exhaustion():
 
     with pytest.raises(RecipeError, match="ran out of budget"):
         generator.adjust({"name": "x"}, "para instagram", "urbano")
+
+
+def test_an_exhausted_budget_is_retried_once_with_more_room():
+    """Running out is about how hard this request was, not that it was invalid."""
+    from decision_engine.llm_orchestrator import BudgetExhaustedError
+
+    good = '{"variants": [{"name": "a", "group": "recomendada", "contrast": 0.2}]}'
+    client = FakeAnthropicClient(["", good],
+                                 stop_reason=["max_tokens", "end_turn"])
+
+    recipe = ClaudeRecipeGenerator(client=client).generate({"scene": "urbano"}, 1)
+
+    assert client.call_count == 2, "should have retried"
+    assert recipe["variants"][0]["name"] == "a"
+    assert issubclass(BudgetExhaustedError, RecipeError)
+
+
+def test_a_budget_exhausted_twice_gives_up_instead_of_looping():
+    client = FakeAnthropicClient(['{"variants": []}'], stop_reason="max_tokens")
+
+    with pytest.raises(RecipeError, match="ran out of budget"):
+        ClaudeRecipeGenerator(client=client).generate({"scene": "urbano"}, 1)
+
+    assert client.call_count == 2

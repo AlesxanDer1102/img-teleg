@@ -91,3 +91,35 @@ def test_prompt_lines_are_one_per_look():
     lines = as_prompt_lines(list(CATALOG)).splitlines()
     assert len(lines) == len(CATALOG)
     assert lines[0].startswith("- fiel:")
+
+
+def test_trending_looks_are_flagged_in_the_shipped_catalog():
+    trending = [look for look in load_catalog() if look.trending]
+    assert len(trending) >= 10, "the trend list is the whole second group"
+
+
+def test_the_trend_list_excludes_looks_not_marked():
+    from decision_engine.style_catalog import trending_shortlist
+
+    marked = _look("de_moda"); marked = Look(marked.name, marked.description,
+                                             marked.scenes, marked.lightings, True)
+    catalog = (_look("clasico"), marked)
+
+    assert [l.name for l in trending_shortlist({}, catalog=catalog)] == ["de_moda"]
+
+
+def test_trends_are_ranked_by_scene_fit_but_never_vetoed_by_it():
+    """A trend that suits nothing in particular still belongs on the list."""
+    from decision_engine.style_catalog import trending_shortlist
+
+    fits = Look("encaja", "d", frozenset({"nocturna"}), frozenset(), True)
+    generic = Look("generico", "d", frozenset(), frozenset(), True)
+    picked = trending_shortlist({"scene": "nocturna"}, catalog=(generic, fits))
+
+    assert [l.name for l in picked] == ["encaja", "generico"]
+
+
+def test_an_empty_trend_list_returns_nothing_rather_than_falling_back():
+    from decision_engine.style_catalog import trending_shortlist
+
+    assert trending_shortlist({}, catalog=(_look("a"), _look("b"))) == []

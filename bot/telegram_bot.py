@@ -51,6 +51,13 @@ LOCAL_MODE = bool(API_BASE_URL)
 
 JPEG_SUFFIXES = frozenset({".jpg", ".jpeg"})
 
+# Rendering holds the decoded frame plus about seven working copies — measured
+# at 4.1 GB peak for a 50 MP photo. Two users rendering at once would exceed the
+# machine before either finished, so the heavy stage is serialised. Sessions
+# themselves stay concurrent; only the pixel work queues.
+MAX_CONCURRENT_RENDERS = max(1, int(os.environ.get("MAX_CONCURRENT_RENDERS", 1)))
+_render_slot = asyncio.Semaphore(MAX_CONCURRENT_RENDERS)
+
 sessions: dict[int, EditingSession] = {}
 
 WELCOME = (
@@ -117,7 +124,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ))
         return
 
-    path = await _download(document, name)
+    path = await _download(document, name, update.effective_chat.id)
     await _begin(update, path, update.message.caption, context)
 
 
@@ -128,7 +135,8 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     editing headroom is lower — worth saying once, not worth blocking on.
     """
     photo = update.message.photo[-1]  # the largest size Telegram kept
-    path = await _download(photo, f"{photo.file_unique_id}.jpg")
+    path = await _download(photo, f"{photo.file_unique_id}.jpg",
+                           update.effective_chat.id)
 
     await update.message.reply_text(
         "ℹ️ Llego comprimida por Telegram. Para mas calidad, mandala como archivo."
@@ -136,9 +144,17 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _begin(update, path, update.message.caption, context)
 
 
-async def _download(media, filename: str) -> Path:
-    INCOMING_DIR.mkdir(parents=True, exist_ok=True)
-    target = INCOMING_DIR / filename
+async def _download(media, filename: str, chat_id: int) -> Path:
+    """Save an incoming file under a per-chat directory.
+
+    Phone filenames are not unique across people — two users sending their own
+    `IMG_1234.jpg` would land on the same path and overwrite each other's photo
+    mid-session. The chat id is the only identifier guaranteed distinct.
+    """
+    target_dir = INCOMING_DIR / str(chat_id)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / Path(filename).name
+
     telegram_file = await media.get_file()
     # In local mode `file_path` is a path on this machine, so this copies it
     # instead of fetching it over HTTP.
@@ -209,7 +225,8 @@ async def _run_session(message, chat_id: int, raw: Path, jpeg: Path,
     try:
         await asyncio.to_thread(session.run_analysis_and_recipe, None, brief)
         await message.reply_text("🔄 Generando variantes...")
-        variants = await asyncio.to_thread(session.render_variants)
+        async with _render_slot:
+            variants = await asyncio.to_thread(session.render_variants)
     except Exception as exc:
         logger.exception("session failed for chat %s", chat_id)
         await message.reply_text(f"❌ No pude procesar la foto: {exc}")
@@ -362,7 +379,9 @@ async def _apply_adjustment(message, session: EditingSession, context,
     """
     await message.reply_text(f"🔄 Aplicando: {instruction}")
     try:
-        path = await asyncio.to_thread(session.adjust_and_rerender, variant, instruction)
+        async with _render_slot:
+            path = await asyncio.to_thread(session.adjust_and_rerender,
+                                           variant, instruction)
     except (NotRenderedError, UnknownVariantError) as exc:
         await message.reply_text(f"⚠️ {exc}")
         return
@@ -444,7 +463,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def _deliver(message, action, *args) -> None:
     """Run a blocking render and send the result, reporting failures in chat."""
     try:
-        path = await asyncio.to_thread(action, *args)
+        async with _render_slot:
+            path = await asyncio.to_thread(action, *args)
     except (NotRenderedError, UnknownVariantError) as exc:
         await message.reply_text(f"⚠️ {exc}")
         return

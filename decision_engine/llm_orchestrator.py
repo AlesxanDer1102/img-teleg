@@ -7,7 +7,7 @@ from llm_parsing import JSONExtractionError, extract_json, response_text
 
 from .diversity import drop_near_duplicates
 from .schema import RecipeValidator, default_validator
-from .style_catalog import DEFAULT_SHORTLIST, as_prompt_lines, shortlist
+from .style_catalog import as_prompt_lines, shortlist, trending_shortlist
 
 logger = logging.getLogger(__name__)
 
@@ -18,11 +18,18 @@ DEFAULT_MODEL = "claude-sonnet-5"
 # tokens, but a vague one burns far more deliberating — 600 was enough most of
 # the time and truncated the rest, which is the worst kind of limit to pick.
 ADJUST_MAX_TOKENS = 2000
-# Each variant is ~14 numbers plus a rationale, and the budget also has to
-# cover thinking, so this scales with the requested count rather than sitting
-# at a fixed ceiling that quietly truncates the last variants.
-RECIPE_BASE_TOKENS = 2000
-RECIPE_TOKENS_PER_VARIANT = 700
+# Each variant is ~19 numbers, a sparse HSL dict and a rationale, and the budget
+# also has to cover thinking. Measured at 6 variants: ~4,500 output tokens on a
+# straightforward photo, more when the brief is vague and the model deliberates.
+# The old 2000 + 700/variant left only ~1,700 of headroom and blew up in use.
+RECIPE_BASE_TOKENS = 4000
+RECIPE_TOKENS_PER_VARIANT = 1200
+# One retry at double the budget beats failing the whole photo: running out is
+# a property of how hard the model found *this* request, not of the request
+# being invalid.
+RECIPE_RETRY_MULTIPLIER = 2
+# Spare variants requested per group, discarded after deduplication.
+GROUP_OVERDRAW = 1
 
 RECIPE_PROMPT = """Eres un director de arte fotografico especializado en redes
 sociales. Dado este contexto de una imagen, genera {n_variants} variantes de
@@ -36,24 +43,22 @@ Tu mejor lectura de esta foto. Los looks que mas la favorecen, los que
 recomendarias si tuvieras que elegir vos. Ordenalas de mejor a peor.
 
 GRUPO 2 - "alternativa" ({per_group} variantes)
-Un CAMINO EDITORIAL DISTINTO, no una version diluida del grupo 1. Si el grupo 1
-va por color calido y contraste, el 2 puede ir por monocromo, o por frio y
-matte, o por alta clave. Tienen que ser igual de buenas: es otra lectura
-valida de la misma foto, no el relleno.
+Los looks QUE HOY ESTAN DE MODA en redes, aplicados a esta foto. No es "algo
+distinto" por ser distinto: es lo que la gente esta publicando ahora. Eleg� {per_group}
+de la lista de tendencias de abajo, los que mejor se banquen esta imagen, y
+llevalos a fondo — un look de moda a medias no se lee como el look.
 
-REGLA DE VARIEDAD, es lo mas importante: las {n_variants} tienen que diferir en
-ENFOQUE, no en numeros. En el conjunto completo:
-- que no todas tengan el mismo signo de contraste (alguna suave, alguna dura)
-- que no todas viren al mismo lado (alguna calida, alguna fria, alguna neutra)
-- que al menos una sea de saturacion muy baja o monocroma
-- que al menos una sea limpia y fiel, sin estilo marcado
-Si dos variantes se verian casi iguales en una miniatura, reemplaza una.
+REGLA DE VARIEDAD: las {n_variants} tienen que diferir en ENFOQUE, no en
+numeros. Que no todas tengan el mismo signo de contraste, ni viren todas al
+mismo lado. Si dos se verian casi iguales en una miniatura, reemplaza una.
+NO llenes lugares con monocromo, neutro o "fiel" salvo que la foto realmente
+lo pida: son la salida facil y no aportan variedad.
 
-Preseleccione estos looks como los mas afines a la escena. Elegi los
-{n_variants} que MEJOR le queden a ESTA imagen concreta, no los primeros de la
-lista: descartá los que no le sienten aunque figuren aca.
-
+LOOKS AFINES A LA ESCENA (para el grupo 1):
 {catalog}
+
+TENDENCIAS ACTUALES EN REDES (para el grupo 2):
+{trending}
 
 Podes proponer un look propio si ninguno le sienta bien. Priorizá los que
 funcionan en feed de redes: legibles en miniatura y con color con caracter.
@@ -90,7 +95,7 @@ Responde SOLO con un JSON (sin texto adicional, sin markdown):
       "whites": float,
       "glow": float,
       "dehaze": float,
-      "hsl": {{"banda": {{"hue": float, "sat": float, "lum": float}}}},
+      "hsl": {{"banda": {{"hue": float, "sat": float, "lum": float}}}},  // OPCIONAL
       "rationale": "explicacion breve en espanol"
     }}
   ]
@@ -113,12 +118,33 @@ CONTROLES DE LOOK
   el tono), sat (satura) y lum (aclara u oscurece), cada uno de -1 a 1.
   Incluí SOLO las bandas que querés mover.
 
-CUANDO USAR hsl EN LUGAR DE split_tone
-El split tone separa por claro/oscuro, asi que no distingue objetos: si el
-sujeto calido esta en sombra, recibe el tinte frio igual. Cuando el pedido
-nombra COLORES o COSAS concretas ("agua turquesa", "pelaje dorado", "verdes
-apagados", "cielo profundo"), usá hsl, que es lo unico que puede empujar dos
-colores en direcciones opuestas.
+CUANDO USAR hsl, Y CUANDO NO
+
+hsl es OPCIONAL y NO es una mejora automatica. Es la herramienta para una cosa
+puntual: separar colores entre si. Un look sin hsl no es peor, es un look que
+no lo necesitaba.
+
+USALO cuando el look SE TRATA de color:
+- el pedido nombra colores o cosas concretas ("agua turquesa", "verdes
+  apagados", "piel calida", "cielo profundo")
+- el look vive de la relacion entre dos colores: teal & orange, neon, tropical,
+  hora azul, verde melancolico, tierra apagada
+- un color puntual esta arruinando la foto y hay que bajarlo o correrlo
+
+NO LO USES en:
+- looks fieles, limpios, neutros o documentales: su gracia es NO manipular el
+  color, y meterle hsl los vuelve otra cosa
+- monocromos: la saturacion global ya hizo el trabajo
+- looks que se definen por TONO o TEXTURA y no por color: baja clave, alta
+  clave, contraste, grano, claridad, nitidez
+
+Si lo usas, mové pocas bandas y con intencion. Cuatro bandas tocadas al azar es
+peor que ninguna. Los looks mas nuevos y mas usados hoy en redes son justamente
+los que lo necesitan; los clasicos de tono, no.
+
+El split tone sigue sirviendo y es mas barato: separa por claro/oscuro. Su
+limite es que no distingue objetos — si el sujeto calido esta en sombra, recibe
+el tinte frio igual. Ahi es donde hsl es la unica salida.
 
 Ejemplo de teal & orange de verdad:
 "hsl": {{"aqua": {{"sat": 0.4, "lum": -0.2}}, "blue": {{"sat": 0.3, "hue": -0.2}},
@@ -135,6 +161,14 @@ Responde SOLO con el JSON actualizado de la variante, sin texto adicional."""
 
 class RecipeError(RuntimeError):
     """The model did not return a usable recipe."""
+
+
+class BudgetExhaustedError(RecipeError):
+    """The answer was cut off by `max_tokens`, so a retry may well succeed.
+
+    A subclass, so existing callers that catch RecipeError keep working while
+    `generate` can single it out as the one failure worth retrying.
+    """
 
 
 class ClaudeRecipeGenerator:
@@ -162,32 +196,47 @@ class ClaudeRecipeGenerator:
                  brief: str | None = None) -> dict:
         # Twice the requested count gives the model room to reject a few
         # without falling back on looks that do not suit the scene.
-        looks = shortlist(context, limit=max(DEFAULT_SHORTLIST, n_variants * 2))
+        # Ceiling, not floor: an odd count must still fill both groups. Three
+        # variants is two plus one, never one plus one.
+        per_group = max(1, -(-n_variants // 2))
+        # Ask for one spare per group. The diversity filter runs after clamping
+        # and occasionally finds a genuine look-alike; without headroom that
+        # collapse costs the user a slot and breaks the promised 3 + 3.
+        asked_per_group = per_group + GROUP_OVERDRAW
+
+        # Twice the group size gives the model room to reject a few without
+        # falling back on looks that do not suit the photo.
         prompt = RECIPE_PROMPT.format(
-            n_variants=n_variants,
-            per_group=max(1, n_variants // 2),
+            n_variants=asked_per_group * 2,
+            per_group=asked_per_group,
             brief_block=_brief_block(brief),
-            catalog=as_prompt_lines(looks),
+            catalog=as_prompt_lines(shortlist(context, limit=per_group * 3)),
+            trending=as_prompt_lines(trending_shortlist(context, limit=per_group * 3)),
             context_json=json.dumps(context, ensure_ascii=False),
         )
-        recipe = self._ask(
-            prompt,
-            max_tokens=RECIPE_BASE_TOKENS + RECIPE_TOKENS_PER_VARIANT * n_variants,
-        )
+        budget = RECIPE_BASE_TOKENS + RECIPE_TOKENS_PER_VARIANT * asked_per_group * 2
+        try:
+            recipe = self._ask(prompt, max_tokens=budget)
+        except BudgetExhaustedError:
+            retry = budget * RECIPE_RETRY_MULTIPLIER
+            logger.warning("recipe exhausted %s tokens; retrying with %s", budget, retry)
+            recipe = self._ask(prompt, max_tokens=retry)
 
         variants = recipe.get("variants")
         if not isinstance(variants, list) or not variants:
             raise RecipeError("the model returned no variants")
 
-        recipe["variants"] = _ensure_unique_names(variants[:n_variants])
+        recipe["variants"] = _ensure_unique_names(variants)
         validated = self._validator.validate_recipe(
             recipe, scene=context.get("scene", "urbano")
         )
+
         kept = drop_near_duplicates(validated["variants"])
         if len(kept) != len(validated["variants"]):
             dropped = {v["name"] for v in validated["variants"]} - {v["name"] for v in kept}
             logger.info("dropped look-alike variants: %s", ", ".join(sorted(dropped)))
-        validated["variants"] = kept
+
+        validated["variants"] = _take_per_group(kept, per_group, n_variants)
         return validated
 
     def adjust(self, variant: dict, instruction: str, scene: str) -> dict:
@@ -216,7 +265,7 @@ class ClaudeRecipeGenerator:
         # answer truncated, or absent entirely when thinking consumed all of
         # it — which surfaced downstream as a baffling "empty model answer".
         if response.stop_reason == "max_tokens":
-            raise RecipeError(
+            raise BudgetExhaustedError(
                 f"the model ran out of budget: it spent all {max_tokens} tokens "
                 "thinking and left no complete answer"
             )
@@ -243,6 +292,35 @@ def _brief_block(brief: str | None) -> str:
         "matiz, para que pueda elegir. Si el pedido no le sienta a la escena,\n"
         "igual respetalo y decilo en el rationale.\n\n"
     )
+
+
+def _take_per_group(variants: list[dict], per_group: int,
+                    total: int | None = None) -> list[dict]:
+    """Trim the overdraw back to `per_group` of each group, in order.
+
+    Order carries meaning — the model ranks best first — so this keeps the head
+    of each group rather than sampling. Variants with no group (an older or
+    malformed answer) are appended afterwards so nothing is silently lost when
+    the model ignores the grouping.
+    """
+    wanted = total if total is not None else per_group * 2
+    taken: dict[str, list[dict]] = {}
+    ungrouped: list[dict] = []
+
+    for variant in variants:
+        group = str(variant.get("group", "")).strip().lower()
+        if not group:
+            ungrouped.append(variant)
+            continue
+        bucket = taken.setdefault(group, [])
+        if len(bucket) < per_group:
+            bucket.append(variant)
+
+    ordered = [v for group in ("recomendada", "alternativa") for v in taken.get(group, [])]
+    ordered += [v for group, bucket in taken.items()
+                if group not in ("recomendada", "alternativa") for v in bucket]
+
+    return (ordered + ungrouped)[:wanted] if ordered else ungrouped[:wanted]
 
 
 def _ensure_unique_names(variants: list[dict]) -> list[dict]:

@@ -22,17 +22,20 @@ looks:
       lighting: [interior, contraluz]
 
   - name: film_kodak
+    trending: true
     description: calido, grano visible, negros lavados, verdes tirando a dorado
     suits:
       scene: [retrato, paisaje, evento]
       lighting: [golden_hour, luz_dura]
 
   - name: film_fuji
+    trending: true
     description: verdes y cyans frescos, piel suave, contraste medio, grano fino
     suits:
       scene: [retrato, paisaje, urbano]
 
   - name: film_portra
+    trending: true
     description: piel calida y cremosa, saturacion contenida, altas luces suaves
     suits:
       scene: [retrato, evento]
@@ -44,6 +47,7 @@ looks:
       lighting: [luz_dura, nocturna, contraluz]
 
   - name: vintage_fade
+    trending: true
     description: negros muy lavados, saturacion baja, virado calido, aire de archivo
     suits:
       scene: [retrato, urbano, evento]
@@ -77,6 +81,7 @@ looks:
       lighting: [interior]
 
   - name: baja_clave
+    trending: true
     description: oscuro y dramatico, luz concentrada, negros profundos
     suits:
       scene: [retrato, producto, nocturna]
@@ -109,6 +114,7 @@ looks:
       scene: [urbano, evento, nocturna]
 
   - name: pastel_suave
+    trending: true
     description: saturacion baja, negros levantados, virado rosado en altas luces
     suits:
       scene: [retrato, comida, producto]
@@ -137,6 +143,7 @@ looks:
   # Todos estos eran inexpresables con solo controles globales de tono.
 
   - name: teal_orange_real
+    trending: true
     description: >-
       etalonaje de cine de verdad: cyans y azules empujados a turquesa profundo,
       naranjas y rojos calentados e intensificados por separado, contraste alto
@@ -145,6 +152,7 @@ looks:
       lighting: [golden_hour, luz_dura, contraluz]
 
   - name: verde_melancolico
+    trending: true
     description: >-
       verdes desaturados y virados a oliva, tint hacia verde, contraste bajo,
       negros levantados; el look de bosque y naturaleza sobrio
@@ -152,6 +160,7 @@ looks:
       scene: [paisaje, urbano, macro]
 
   - name: neutro_limpio
+    trending: true
     description: >-
       piel calida y limpia, verdes y azules bajados para que no compitan,
       saturacion contenida, negros apenas levantados; minimalista
@@ -160,6 +169,7 @@ looks:
       lighting: [interior, contraluz]
 
   - name: neon_ciudad
+    trending: true
     description: >-
       magentas y cyans saturados, verdes apagados, negros aplastados,
       halo en las luces; noche urbana de neon
@@ -168,6 +178,7 @@ looks:
       lighting: [nocturna]
 
   - name: ensueno_halo
+    trending: true
     description: >-
       halo fuerte en altas luces, bruma agregada, contraste bajo, negros muy
       levantados, color pastel; onirico y suave
@@ -176,6 +187,7 @@ looks:
       lighting: [contraluz, golden_hour]
 
   - name: tropical_vivido
+    trending: true
     description: >-
       cyans del agua profundos y saturados, verdes vegetales vivos, dehaze alto,
       blancos abiertos; postal de viaje
@@ -184,6 +196,7 @@ looks:
       lighting: [luz_dura, golden_hour]
 
   - name: tierra_apagada
+    trending: true
     description: >-
       toda la paleta llevada a beige y terracota, verdes y azules muy
       desaturados, negros levantados, contraste bajo
@@ -191,6 +204,7 @@ looks:
       scene: [retrato, urbano, producto, comida]
 
   - name: calle_crudo
+    trending: true
     description: >-
       negros aplastados, blancos abiertos, saturacion baja con azules frios,
       grano alto y claridad dura; documental de calle
@@ -198,6 +212,7 @@ looks:
       scene: [urbano, evento, nocturna]
 
   - name: atardecer_halacion
+    trending: true
     description: >-
       naranjas y rojos empujados, halo calido derramandose de las luces,
       negros levantados, grano medio; film de hora dorada
@@ -206,6 +221,7 @@ looks:
       lighting: [golden_hour, contraluz]
 
   - name: azul_hora
+    trending: true
     description: >-
       azules y cyans profundos y luminosos, tint frio, naranjas de las luces
       artificiales preservados, contraste medio; la hora azul

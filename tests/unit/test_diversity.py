@@ -75,3 +75,46 @@ def test_white_balance_alone_can_separate_two_looks():
     warm = dict(FAITHFUL, name="calida", white_balance_kelvin=7600)
     assert distance(FAITHFUL, warm) > 0.0
     assert len(drop_near_duplicates([FAITHFUL, warm], min_distance=0.01)) == 2
+
+
+def _grouped(name, group, **extra):
+    return dict(FAITHFUL, name=name, group=group, **extra)
+
+
+def test_the_overdraw_is_trimmed_back_to_three_per_group():
+    from decision_engine.llm_orchestrator import _take_per_group
+
+    variants = ([_grouped(f"r{i}", "recomendada", contrast=i * 0.2) for i in range(4)]
+                + [_grouped(f"a{i}", "alternativa", saturation=i * -0.2) for i in range(4)])
+
+    kept = _take_per_group(variants, per_group=3)
+
+    assert [v["name"] for v in kept] == ["r0", "r1", "r2", "a0", "a1", "a2"]
+
+
+def test_trimming_keeps_the_head_of_each_group_because_order_is_ranking():
+    from decision_engine.llm_orchestrator import _take_per_group
+
+    variants = [_grouped(f"r{i}", "recomendada") for i in range(5)]
+    assert [v["name"] for v in _take_per_group(variants, 2)] == ["r0", "r1"]
+
+
+def test_a_short_group_does_not_borrow_from_the_other():
+    """Better to return five honest variants than pad one group with the other."""
+    from decision_engine.llm_orchestrator import _take_per_group
+
+    variants = ([_grouped("r0", "recomendada"), _grouped("r1", "recomendada")]
+                + [_grouped(f"a{i}", "alternativa") for i in range(3)])
+
+    kept = _take_per_group(variants, per_group=3)
+    groups = [v["group"] for v in kept]
+
+    assert groups.count("recomendada") == 2
+    assert groups.count("alternativa") == 3
+
+
+def test_variants_without_a_group_are_kept_rather_than_dropped():
+    from decision_engine.llm_orchestrator import _take_per_group
+
+    variants = [dict(FAITHFUL, name="suelta"), dict(CINEMA, name="otra")]
+    assert len(_take_per_group(variants, per_group=3)) == 2

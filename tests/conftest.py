@@ -73,8 +73,11 @@ class _FakeMessages:
 
     def create(self, **kwargs):
         self._owner.calls.append(kwargs)
-        index = min(len(self._owner.calls) - 1, len(self._owner.responses) - 1)
-        return _FakeResponse(self._owner.responses[index], self._owner.stop_reason)
+        index = len(self._owner.calls) - 1
+        return _FakeResponse(
+            self._owner.responses[min(index, len(self._owner.responses) - 1)],
+            self._owner.stop_reason_for(index),
+        )
 
 
 class FakeAnthropicClient:
@@ -86,9 +89,15 @@ class FakeAnthropicClient:
 
     def __init__(self, responses, stop_reason="end_turn"):
         self.responses = list(responses)
-        self.stop_reason = stop_reason
+        # A sequence replays per call, like `responses`, so a test can model a
+        # truncated answer followed by a good one. A bare string applies to all.
+        self.stop_reasons = ([stop_reason] if isinstance(stop_reason, str)
+                             else list(stop_reason))
         self.calls = []
         self.messages = _FakeMessages(self)
+
+    def stop_reason_for(self, index: int) -> str:
+        return self.stop_reasons[min(index, len(self.stop_reasons) - 1)]
 
     @property
     def call_count(self):

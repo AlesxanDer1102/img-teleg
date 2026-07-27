@@ -28,6 +28,7 @@ class Look:
     description: str
     scenes: frozenset[str]
     lightings: frozenset[str]
+    trending: bool = False
 
     @property
     def universal(self) -> bool:
@@ -54,11 +55,35 @@ def load_catalog(path: str | None = None) -> tuple[Look, ...]:
         suits = entry.get("suits") or {}
         looks.append(Look(
             name=str(entry["name"]),
-            description=str(entry.get("description", "")),
+            description=" ".join(str(entry.get("description", "")).split()),
             scenes=frozenset(suits.get("scene") or ()),
             lightings=frozenset(suits.get("lighting") or ()),
+            trending=bool(entry.get("trending", False)),
         ))
     return tuple(looks)
+
+
+def trending_shortlist(context: dict, limit: int = DEFAULT_SHORTLIST,
+                       catalog: tuple[Look, ...] | None = None) -> list[Look]:
+    """Currently popular looks, best scene fit first.
+
+    Separate from `shortlist` because the two groups answer different
+    questions. Group 1 asks "what suits this photo"; group 2 asks "what are
+    people posting". Ranking trends by scene fit keeps the answer usable
+    without letting the scene veto a trend outright — a look that fits nothing
+    in particular still belongs on the trend list.
+    """
+    looks = catalog if catalog is not None else load_catalog()
+    trending = tuple(look for look in looks if look.trending)
+    if not trending:
+        return []
+
+    scene, lighting = context.get("scene"), context.get("lighting")
+    ranked = sorted(
+        enumerate(trending),
+        key=lambda pair: (-pair[1].score(scene, lighting), pair[0]),
+    )
+    return [look for _, look in ranked][:limit]
 
 
 def shortlist(context: dict, limit: int = DEFAULT_SHORTLIST,
