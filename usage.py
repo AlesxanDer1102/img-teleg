@@ -24,6 +24,17 @@ PRICES: dict[str, dict[str, float]] = {
     "claude-sonnet-5": {"input": 2.00, "output": 10.00},
     "claude-opus-5": {"input": 5.00, "output": 25.00},
     "claude-haiku-4-5": {"input": 1.00, "output": 5.00},
+    # OpenRouter model ids are `vendor/model`, and it passes provider rates
+    # through without a per-token markup (its fee sits on credit purchases),
+    # so the same numbers apply. Verify against the provider's own page before
+    # pricing anything off these: published rates move without notice.
+    "anthropic/claude-sonnet-5": {"input": 2.00, "output": 10.00},
+    "anthropic/claude-haiku-4.5": {"input": 1.00, "output": 5.00},
+    "google/gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
+    "google/gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
+    "google/gemini-3.6-flash": {"input": 1.50, "output": 7.50},
+    "openai/gpt-5.4-mini": {"input": 0.75, "output": 4.50},
+    "openai/gpt-5.4-nano": {"input": 0.20, "output": 1.25},
 }
 FALLBACK_PRICE = {"input": 3.00, "output": 15.00}
 
@@ -90,11 +101,15 @@ class UsageLog:
         if usage is None:
             return None
 
+        # OpenAI-compatible endpoints name the same two counters differently,
+        # and their `prompt_tokens` already *includes* whatever was served from
+        # cache — unlike Anthropic, where cache reads are reported apart. So no
+        # cache field is read for that shape: adding one would bill it twice.
         call = Call(
             label=label,
             model=model,
-            input_tokens=_field(usage, "input_tokens"),
-            output_tokens=_field(usage, "output_tokens"),
+            input_tokens=_field(usage, "input_tokens", "prompt_tokens"),
+            output_tokens=_field(usage, "output_tokens", "completion_tokens"),
             cache_read=_field(usage, "cache_read_input_tokens"),
             cache_write=_field(usage, "cache_creation_input_tokens"),
         )

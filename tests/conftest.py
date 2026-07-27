@@ -104,6 +104,65 @@ class FakeAnthropicClient:
         return len(self.calls)
 
 
+class _FakeMessage:
+    def __init__(self, content):
+        self.content = content
+
+
+class _FakeChoice:
+    def __init__(self, content, finish_reason):
+        self.message = _FakeMessage(content)
+        self.finish_reason = finish_reason
+
+
+class _FakeChatResponse:
+    """The OpenAI chat-completions shape, which is what OpenRouter returns.
+
+    Deliberately a different object graph from `_FakeResponse`: the whole point
+    of the parsing layer is that these two shapes reach the same domain code,
+    and a double that mirrored the Anthropic one would test nothing.
+    """
+
+    def __init__(self, content, finish_reason="stop"):
+        self.choices = [_FakeChoice(content, finish_reason)]
+
+
+class _FakeCompletions:
+    def __init__(self, owner):
+        self._owner = owner
+
+    def create(self, **kwargs):
+        self._owner.calls.append(kwargs)
+        index = len(self._owner.calls) - 1
+        return _FakeChatResponse(
+            self._owner.responses[min(index, len(self._owner.responses) - 1)],
+            self._owner.finish_reason_for(index),
+        )
+
+
+class _FakeChat:
+    def __init__(self, owner):
+        self.completions = _FakeCompletions(owner)
+
+
+class FakeOpenRouterClient:
+    """Stands in for the OpenAI SDK client pointed at OpenRouter."""
+
+    def __init__(self, responses, finish_reason="stop"):
+        self.responses = list(responses)
+        self.finish_reasons = ([finish_reason] if isinstance(finish_reason, str)
+                               else list(finish_reason))
+        self.calls = []
+        self.chat = _FakeChat(self)
+
+    def finish_reason_for(self, index: int) -> str:
+        return self.finish_reasons[min(index, len(self.finish_reasons) - 1)]
+
+    @property
+    def call_count(self):
+        return len(self.calls)
+
+
 @pytest.fixture
 def context_json():
     return json.dumps({

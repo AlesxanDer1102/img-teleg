@@ -3,6 +3,9 @@
 # path. The contrib build is a strict superset.
 python-telegram-bot>=21.4
 anthropic>=0.34.0
+# OpenRouter speaks the OpenAI wire format; this is the client for it, not a
+# dependency on OpenAI as a provider.
+openai>=1.40.0
 rawpy>=0.21.0
 opencv-contrib-python>=4.10.0
 numpy>=1.26.0

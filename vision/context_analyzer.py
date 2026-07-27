@@ -4,6 +4,7 @@ The two halves are deliberately separate. The statistics are pure and always
 available; the semantic reading is a network call behind an adapter.
 """
 import base64
+import logging
 import os
 from pathlib import Path
 
@@ -11,6 +12,8 @@ import numpy as np
 from PIL import Image
 
 from llm_parsing import JSONExtractionError, extract_json, response_text
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "claude-sonnet-5"
 DEFAULT_SCENE = "urbano"
@@ -46,39 +49,28 @@ class VisionError(RuntimeError):
     """The vision model did not return a usable context object."""
 
 
-class ClaudeSceneClassifier:
-    """SceneClassifier adapter backed by Claude vision."""
+class BaseSceneClassifier:
+    """Everything about classifying a photo except the network call itself.
 
-    def __init__(self, client=None, model: str = DEFAULT_MODEL, usage=None):
-        self._client = client
+    Reading the file, encoding it, accounting for the tokens, parsing the
+    answer and pinning the scene label are identical whoever serves the model.
+    A provider adapter supplies `_ask_vision` and nothing else — which is also
+    what makes a model comparison meaningful, since every candidate is then
+    measured on the same prompt and the same post-processing.
+    """
+
+    VISION_MAX_TOKENS = 500
+
+    def __init__(self, model: str, usage=None):
         self._model = model
         self._usage = usage
-
-    @property
-    def client(self):
-        if self._client is None:
-            import anthropic
-            self._client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-        return self._client
 
     def classify(self, jpeg_path: Path | str) -> dict:
         jpeg_path = Path(jpeg_path)
         media_type = MEDIA_TYPES.get(jpeg_path.suffix.lower(), "image/jpeg")
         encoded = base64.b64encode(jpeg_path.read_bytes()).decode("utf-8")
 
-        response = self.client.messages.create(
-            model=self._model,
-            max_tokens=500,
-            messages=[{
-                "role": "user",
-                "content": [
-                    {"type": "image", "source": {
-                        "type": "base64", "media_type": media_type, "data": encoded,
-                    }},
-                    {"type": "text", "text": CONTEXT_PROMPT},
-                ],
-            }],
-        )
+        response = self._ask_vision(encoded, media_type)
 
         # Recorded before parsing: a malformed answer still cost tokens, and
         # leaving it out of the total is how a bill goes unexplained.
@@ -90,7 +82,41 @@ class ClaudeSceneClassifier:
         except JSONExtractionError as exc:
             raise VisionError(str(exc)) from exc
 
-        return _normalise(context)
+        return normalise_context(context)
+
+    def _ask_vision(self, encoded: str, media_type: str):
+        """Send the image and return the raw provider response."""
+        raise NotImplementedError
+
+
+class ClaudeSceneClassifier(BaseSceneClassifier):
+    """SceneClassifier adapter backed by Claude vision."""
+
+    def __init__(self, client=None, model: str = DEFAULT_MODEL, usage=None):
+        super().__init__(model, usage)
+        self._client = client
+
+    @property
+    def client(self):
+        if self._client is None:
+            import anthropic
+            self._client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+        return self._client
+
+    def _ask_vision(self, encoded: str, media_type: str):
+        return self.client.messages.create(
+            model=self._model,
+            max_tokens=self.VISION_MAX_TOKENS,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {
+                        "type": "base64", "media_type": media_type, "data": encoded,
+                    }},
+                    {"type": "text", "text": CONTEXT_PROMPT},
+                ],
+            }],
+        )
 
 
 def compute_technical_stats(jpeg_path: Path | str) -> dict:
@@ -116,14 +142,24 @@ def analyze(jpeg_path: Path | str, classifier=None) -> dict:
     return context
 
 
-def _normalise(context: dict) -> dict:
+def normalise_context(context: dict) -> dict:
     """Pin down the one field the pipeline actually branches on: `scene`.
 
     A hallucinated label like "bodegon submarino" has no entry in the range
     table, so it is mapped onto the safest generic profile instead.
+
+    The fallback is logged because it is otherwise invisible: an unrecognised
+    label silently costs the recipe its scene-specific clamps *and* its style
+    shortlist, and the photo still comes out looking fine enough that nobody
+    goes looking. It is also the first thing to check when swapping in a
+    cheaper vision model.
     """
     context = dict(context)
     scene = str(context.get("scene", "")).strip().lower()
-    context["scene"] = scene if scene in KNOWN_SCENES else DEFAULT_SCENE
+    if scene not in KNOWN_SCENES:
+        logger.warning("unknown scene label %r; falling back to %r",
+                       scene, DEFAULT_SCENE)
+        scene = DEFAULT_SCENE
+    context["scene"] = scene
     context["faces_present"] = bool(context.get("faces_present", False))
     return context

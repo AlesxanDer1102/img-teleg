@@ -15,21 +15,40 @@ class JSONExtractionError(ValueError):
 
 
 def response_text(response) -> str:
-    """Join every text block of a Messages API response.
+    """Join the answer text of a model response, whatever shape it arrives in.
 
-    `content[0]` is not reliably the answer. Extended-thinking models put a
-    `ThinkingBlock` first, which has no `.text` at all, and tool blocks can be
-    interleaved. Taking the first block raises AttributeError on exactly the
-    models this project targets.
+    Two wire formats reach this function. Anthropic returns a list of content
+    blocks; OpenAI-compatible endpoints (which is what OpenRouter speaks)
+    return `choices[0].message.content` as a plain string. Normalising here
+    rather than in each adapter keeps the JSON extraction below provider-blind.
     """
-    blocks = getattr(response, "content", None) or []
-    parts = [
-        text
-        for block in blocks
-        if getattr(block, "type", "text") == "text"
-        and isinstance(text := getattr(block, "text", None), str)
-    ]
-    return "\n".join(parts).strip()
+    blocks = getattr(response, "content", None)
+    if blocks:
+        parts = [
+            text
+            for block in blocks
+            if getattr(block, "type", "text") == "text"
+            and isinstance(text := getattr(block, "text", None), str)
+        ]
+        return "\n".join(parts).strip()
+
+    return _chat_completion_text(response)
+
+
+def _chat_completion_text(response) -> str:
+    """Read the OpenAI chat-completions shape, tolerating a missing answer.
+
+    A refusal or a content filter can leave `content` as None on an otherwise
+    well-formed response, so this returns "" and lets `extract_json` raise the
+    domain error instead of an AttributeError from deep in the adapter.
+    """
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        return ""
+
+    message = getattr(choices[0], "message", None)
+    content = getattr(message, "content", None)
+    return content.strip() if isinstance(content, str) else ""
 
 
 def extract_json(text: str) -> dict:

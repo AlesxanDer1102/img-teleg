@@ -4,6 +4,7 @@ This module owns the workflow and nothing else. It knows the *ports*, never
 the adapters, which is why the whole flow is testable without a network call,
 an API key, or a native RAW decoder.
 """
+import json
 import logging
 import os
 import re
@@ -92,14 +93,12 @@ class AgentDeps:
         replaced: the DNG is still preferred, and the JPEG only steps in if the
         native decoder cannot read the file.
         """
-        from decision_engine.llm_orchestrator import ClaudeRecipeGenerator
         from pipeline.raw_loader import (
             JpegFallbackDecoder,
             RawpyDecoder,
             RawWithJpegFallbackDecoder,
         )
         from pipeline.subject_masks import default_face_detector
-        from vision.context_analyzer import ClaudeSceneClassifier
 
         if jpeg_fallback and force_jpeg:
             decoder = JpegFallbackDecoder(jpeg_fallback)
@@ -109,9 +108,10 @@ class AgentDeps:
             decoder = RawpyDecoder()
 
         usage = UsageLog()
+        classifier, generator = _build_llm_adapters(usage)
         return cls(
-            classifier=ClaudeSceneClassifier(usage=usage),
-            generator=ClaudeRecipeGenerator(usage=usage),
+            classifier=classifier,
+            generator=generator,
             decoder=decoder,
             usage=usage,
             face_detector=default_face_detector(),
@@ -263,6 +263,63 @@ class EditingSession:
 
 def _as_uint8(img: np.ndarray) -> np.ndarray:
     return (np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
+
+
+def _build_llm_adapters(usage):
+    """Pick the provider pair from the environment.
+
+    `LLM_PROVIDER=openrouter` routes both calls through OpenRouter, which is
+    what the bench scripts use to compare candidate models. It is a routing
+    layer, not a data controller: prompts still reach a downstream provider,
+    so serving real users through it means the photos of real people pass a
+    third party. Weigh that before setting it outside a bench run.
+
+    Each stage takes its own model id, because they are different jobs with
+    different budgets — see `scripts/bench_vision.py` and `bench_recipe.py`.
+    """
+    provider = os.environ.get("LLM_PROVIDER", "anthropic").strip().lower()
+
+    if provider == "openrouter":
+        from openrouter import (
+            DEFAULT_RECIPE_MODEL,
+            DEFAULT_VISION_MODEL,
+            OpenRouterRecipeGenerator,
+            OpenRouterSceneClassifier,
+        )
+        logger.info("LLM provider: openrouter")
+        return (
+            OpenRouterSceneClassifier(
+                model=os.environ.get("VISION_MODEL", DEFAULT_VISION_MODEL),
+                usage=usage,
+                reasoning=_json_env("VISION_REASONING"),
+            ),
+            OpenRouterRecipeGenerator(
+                model=os.environ.get("RECIPE_MODEL", DEFAULT_RECIPE_MODEL),
+                usage=usage,
+                reasoning=_json_env("RECIPE_REASONING"),
+            ),
+        )
+
+    from decision_engine.llm_orchestrator import ClaudeRecipeGenerator
+    from vision.context_analyzer import ClaudeSceneClassifier
+    return ClaudeSceneClassifier(usage=usage), ClaudeRecipeGenerator(usage=usage)
+
+
+def _json_env(name: str) -> dict | None:
+    """Read a JSON object from the environment, ignoring a malformed one.
+
+    A broken reasoning setting must not take the bot down at startup; it falls
+    back to the provider default and says so.
+    """
+    raw = os.environ.get(name)
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        logger.warning("%s is not valid JSON; ignoring it", name)
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _clamp_variants(value) -> int:

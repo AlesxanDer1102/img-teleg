@@ -171,26 +171,21 @@ class BudgetExhaustedError(RecipeError):
     """
 
 
-class ClaudeRecipeGenerator:
-    """RecipeGenerator adapter backed by the Claude Messages API.
+class BaseRecipeGenerator:
+    """Provider-agnostic recipe orchestration.
 
-    The client is built lazily so importing this module — and unit-testing
-    everything downstream of it — never requires an API key.
+    Group sizing, the retry on an exhausted budget, clamping and the diversity
+    filter all live here; a provider adapter supplies `_ask` and nothing else.
+    That split is not only tidiness — comparing two models is only fair if the
+    prompt, the budget and the post-processing are identical, and the single
+    override point is what guarantees it.
     """
 
-    def __init__(self, client=None, model: str = DEFAULT_MODEL,
-                 validator: RecipeValidator | None = None, usage=None):
-        self._client = client
+    def __init__(self, model: str, validator: RecipeValidator | None = None,
+                 usage=None):
         self._model = model
         self._validator = validator or default_validator()
         self._usage = usage
-
-    @property
-    def client(self):
-        if self._client is None:
-            import anthropic
-            self._client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-        return self._client
 
     def generate(self, context: dict, n_variants: int = 3,
                  brief: str | None = None) -> dict:
@@ -250,21 +245,29 @@ class ClaudeRecipeGenerator:
         return self._validator.validate_variant(updated, scene)
 
     def _ask(self, prompt: str, max_tokens: int, label: str = "recipe") -> dict:
-        response = self.client.messages.create(
-            model=self._model,
-            max_tokens=max_tokens,
-            messages=[{"role": "user", "content": prompt}],
-        )
+        """Send the prompt and return the parsed JSON object."""
+        raise NotImplementedError
 
+    def _parse(self, response, max_tokens: int, truncated: bool,
+               label: str) -> dict:
+        """Shared accounting, truncation check and JSON extraction.
+
+        `truncated` is passed in rather than read here because each wire format
+        signals it differently — `stop_reason` on Anthropic, `finish_reason` on
+        the OpenAI-compatible endpoints. `label` travels as an argument rather
+        than instance state: the bot renders concurrently, and one generator is
+        shared across sessions.
+        """
         # Recorded before any error check: a truncated answer still cost tokens.
         if self._usage is not None:
-            self._usage.record(label, self._model, getattr(response, "usage", None))
+            self._usage.record(label, self._model,
+                               getattr(response, "usage", None))
 
-        # `max_tokens` caps thinking *and* answer together, and this model
-        # thinks by default. A budget sized around the JSON alone leaves the
+        # `max_tokens` caps thinking *and* answer together, and these models
+        # think by default. A budget sized around the JSON alone leaves the
         # answer truncated, or absent entirely when thinking consumed all of
         # it — which surfaced downstream as a baffling "empty model answer".
-        if response.stop_reason == "max_tokens":
+        if truncated:
             raise BudgetExhaustedError(
                 f"the model ran out of budget: it spent all {max_tokens} tokens "
                 "thinking and left no complete answer"
@@ -274,6 +277,35 @@ class ClaudeRecipeGenerator:
             return extract_json(response_text(response))
         except JSONExtractionError as exc:
             raise RecipeError(str(exc)) from exc
+
+
+class ClaudeRecipeGenerator(BaseRecipeGenerator):
+    """RecipeGenerator adapter backed by the Claude Messages API.
+
+    The client is built lazily so importing this module — and unit-testing
+    everything downstream of it — never requires an API key.
+    """
+
+    def __init__(self, client=None, model: str = DEFAULT_MODEL,
+                 validator: RecipeValidator | None = None, usage=None):
+        super().__init__(model, validator, usage)
+        self._client = client
+
+    @property
+    def client(self):
+        if self._client is None:
+            import anthropic
+            self._client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+        return self._client
+
+    def _ask(self, prompt: str, max_tokens: int, label: str = "recipe") -> dict:
+        response = self.client.messages.create(
+            model=self._model,
+            max_tokens=max_tokens,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return self._parse(response, max_tokens, label=label,
+                           truncated=response.stop_reason == "max_tokens")
 
 
 def _brief_block(brief: str | None) -> str:
